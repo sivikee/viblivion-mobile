@@ -1,5 +1,9 @@
 // File src: OR PDB (W:/Altar/Oblivion/Sources/Oblivion/Interface/Tile.cpp).
 #include "BSShared/BSAssert.h"
+#ifdef VIBLIVION
+#include "Port/PortLog.h"
+#include "RenderThread.h"
+#endif
 #include "BSHavok/bhkBlendController.h"
 #include "BSHavok/bhkCharacterController.h"
 #include "BSHavok/bhkCollisionObject.h"
@@ -454,10 +458,30 @@ XMLStorage* Tile::AddIncludeDirectives(XMLStorage* apdata, bool abdelete)
                     break;
             }
             i++;
+#ifdef VIBLIVION
+            // A prefab that is not there returns no storage from GetXML, which retail then dereferences. Splicing
+            // in no bytes leaves out the include tag, so the rest of the menu still parses. snprintf, not sprintf:
+            // the name fills fname, and the prefab folder in front of it does not fit into path.
+            XMLStorage* pxmlstorage2 = 0;
+            SInt32 iLen = snprintf(path, sizeof(path), XENON_DATA_ROOT "Data\\Menus\\Prefabs\\%s", fname);
+            bool bFits = iLen >= 0 && iLen < (SInt32)sizeof(path);
+            if (bFits)
+                pxmlstorage2 = Menu::GetXML(path, false);
+            bool bSkipped = false;
+            if (!pxmlstorage2)
+            {
+                bSkipped = true;
+                PortLog("menu: skipping the include of \"%s\": %s\n", fname,
+                        bFits ? "the prefab was not found" : "the path does not fit the buffer");
+            }
+            char* data2 = pxmlstorage2 ? pxmlstorage2->pXMLData : 0;
+            UInt32 data2len = pxmlstorage2 ? pxmlstorage2->iFileSize : 0;
+#else
             sprintf(path, XENON_DATA_ROOT "Data\\Menus\\Prefabs\\%s", fname);
             XMLStorage* pxmlstorage2 = Menu::GetXML(path, false);
             char* data2 = pxmlstorage2->pXMLData;
             UInt32 data2len = pxmlstorage2->iFileSize;
+#endif
             char* tempbuffer = (char*)FormHeap_Allocate(data2len + datalen + 1);
             SInt32 k = 0;
             for (; k < iStart; k++)
@@ -479,6 +503,13 @@ XMLStorage* Tile::AddIncludeDirectives(XMLStorage* apdata, bool abdelete)
 #endif
             if (abdelete)
                 delete pxmlstorage2;
+#ifdef VIBLIVION
+            // The scan goes on at the index the tag ended at, which is how retail looks for includes inside the
+            // bytes it just spliced in. Nothing was spliced in when the prefab was skipped, so that index lies in
+            // the text behind the tag: return to the splice point, or the start of that text is lost from the menu.
+            if (bSkipped)
+                i = iStart - 1;
+#endif
         }
     }
     if (!bfoundOne)
@@ -657,13 +688,21 @@ void Tile::UpdateAll()
 }
 
 // GLOBAL PC1.2.1 0x00B3AF10 XB1.2.1 ? PC1.2 0x00B3AF10 PC1.1 0x00AFACC0 PC1.0 0x00AE1770 XB1.0 ?. Name src: OR PDB
+#ifdef VIBLIVION
+thread_local Tile::Value* Tile::pLoopDetector[100];
+#else
 Tile::Value* Tile::pLoopDetector[100];
+#endif
 
 // GLOBAL PC1.2.1 0x00B3B0A8 XB1.2.1 0x82AF1554 PC1.2 0x00B3B0A8 PC1.1 0x00AFB658 PC1.0 0x00AE2108 XB1.0 ?. Name src: OR PDB
 Tile::BuildStorage* Tile::pBuild;
 
 // GLOBAL PC1.2.1 0x00B3B0AC XB1.2.1 ? PC1.2 0x00B3B0AC PC1.1 0x00AFB65C PC1.0 0x00AE210C XB1.0 ?. Name src: OR PDB
+#ifdef VIBLIVION
+thread_local SInt32 Tile::iLoopDetectorEnd;
+#else
 SInt32 Tile::iLoopDetectorEnd;
+#endif
 
 // Inlined NiIsKindOf(BSScissorTriShape, ...).
 // Name src: inferred.
@@ -974,6 +1013,9 @@ void Tile::ConnectTraitsToTree(TileTemplate* apTemplate)
 // FUNCTION PC1.2.1 0x0058DA70 XB1.2.1 0x822E7C30 PC1.2 0x0058D9D0 PC1.1 0x005804A0 PC1.0 0x00580650 XB1.0 ?.
 void Tile::Release()
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread updates the menu tree this frees (breath menu)
+#endif
     SetMenuDeleting();
     InterfaceManager* pim = InterfaceManager::Instance(false, true);
     if (pim->pOverTileTarget == this)
@@ -1037,6 +1079,10 @@ void Tile::Value::Set(float afValue)
     bIsNumber = true;
     if (fValue != afValue || iIndex == 0xFDE)
     {
+#ifdef VIBLIVION
+        if (xString.String() || pActions->pNextAction)
+            RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread's tile update reads what this frees
+#endif
         xString.Set("", 0);
         fValue = afValue;
         ClearActions();
@@ -1055,6 +1101,9 @@ void Tile::Value::Set(const char* apString)
         xtemp = " ";
     if (bwasNumber || xString.Compare(xtemp.m_data, false))
     {
+#ifdef VIBLIVION
+        RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread's tile update reads the string this frees
+#endif
         xString = xtemp;
         fValue = 0.0f;
         ClearActions();
@@ -1325,6 +1374,10 @@ void Tile::Value::OnChange()
                 pRoot = pRoot->pPrevAction;
             if (pRoot->uValue.pValue->xString.CompareI(xString.m_data))
             {
+#ifdef VIBLIVION
+                if (pRoot->uValue.pValue->xString.m_data)
+                    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread's tile update reads the string this frees
+#endif
                 pRoot->uValue.pValue->xString = xString;
                 pRoot->uValue.pValue->fValue = 0.0f;
                 if (pRoot->uValue.pValue->pParent->GetType() == 0x387)
@@ -1634,6 +1687,9 @@ void Tile::DeleteModel()
     NiNode* pmodel = pModel;
     if (!pmodel)
         return;
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread draws the menu tree this node leaves
+#endif
     SeverExtraData();
     if (pmodel->GetParent())
     {
@@ -1930,6 +1986,9 @@ Tile::FadeControl::FadeControl(Tile* apParent, SInt32 aiTrait, float afStart, fl
 // FUNCTION PC1.2.1 0x00589980 XB1.2.1 0x822EE250 PC1.2 0x00589900 PC1.1 0x0057CAD0 PC1.0 0x0057CCB0 XB1.0 ?.
 void Tile::AddFadeControl(SInt32 aiTrait, float afStart, float afEnd, float afLength)
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread runs and deletes fade controls as it updates the menus
+#endif
     for (FadeControl* pfade = pFadeControls; pfade; )
     {
         if (pfade->iTrait == aiTrait)
@@ -1993,6 +2052,9 @@ bool g_bReadFileUpdate;
 // FUNCTION PC1.2.1 0x00590420 XB1.2.1 0x822EA110 PC1.2 0x00590380 PC1.1 0x00583410 PC1.0 0x005835C0 XB1.0 ?.
 Tile* Tile::ReadFile(const char* apName)
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread updates and culls the menu tiles
+#endif
     gb_Parse_Error = false;
     bool bSaved = MessageHandler::QDisableWarningMessageBox();
     bool bCached = false;
@@ -2041,6 +2103,9 @@ Tile* Tile::ReadFile(const char* apName)
 // FUNCTION PC1.2.1 0x00590420 XB1.2.1 0x822EA110 PC1.2 0x00590380 PC1.1 0x00583410 PC1.0 0x005835C0 XB1.0 ?.
 Tile* Tile::ReadFile(const char* apName)
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread updates and culls the menu tiles
+#endif
     gb_Parse_Error = false;
     bool bSaved = MessageHandler::QDisableWarningMessageBox();
     SInt32 iwarncount = MessageHandler::QWarningCount();
@@ -2475,6 +2540,23 @@ Tile::BuildStorage* Tile::ParseFile(const char* apName, char* apData, UInt32 apS
     else
     {
         pxmlstorage = Menu::GetXML(apName, false);
+#ifdef VIBLIVION
+        // GetXML returns nothing for a file it cannot open, which retail then dereferences. Name the file and
+        // likely causes (missing Data/mod asset, wrong working dir) instead of claiming Data is always missing.
+        if (!pxmlstorage)
+        {
+            char acBuffer[0x400];
+            // snprintf, not _snprintf: the latter leaves the buffer unterminated when the text is truncated.
+            snprintf(acBuffer, sizeof(acBuffer),
+                     "Failed to read menu file:\n%s\n\n"
+                     "The file is missing or unreadable. Check that Data/ (and any mod) contains this menu file "
+                     "and that the game is running from the correct folder.",
+                     apName ? apName : "<unknown>");
+            // A fatal startup failure has to report failure; exit code 0 reads as a clean shutdown.
+            MessageBoxA(0, acBuffer, "Oblivion", MB_OK | MB_ICONERROR);
+            ExitProcess(1);
+        }
+#endif
         data = pxmlstorage->pXMLData;
         datalen = pxmlstorage->iFileSize;
     }
@@ -3193,6 +3275,9 @@ bool Tile::UpdateTile()
         }
         if (bfNeedsUpdate & 2)
         {
+#ifdef VIBLIVION
+            RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread draws the menu tree this node leaves and joins
+#endif
             if (GetMenu() && GetMenu()->GetClass() != 0x3EF)
                 Interface::ChaseBarUpdate();
             DeleteModel();
@@ -3701,6 +3786,10 @@ void Tile::Value::DoAll(bool abForceChange)
                 if (iIndex == 0xFE6 && pParent->GetType() == 0x386
                     && xString != psource_value->xString)
                     pParent->bfNeedsUpdate |= 0x20;
+#ifdef VIBLIVION
+                if (xString.m_data && xString != psource_value->xString)
+                    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread's tile update reads the string this frees
+#endif
                 xString = psource_value->xString;
                 fValue = fval;
             }
@@ -3798,7 +3887,13 @@ void Tile::Value::DoAll(bool abForceChange)
         xstack.RemoveHead();
     }
     if (((Action*)pActions)->pNextAction && iIndex == 0xFDE && fValue != fwas)
+    {
+#ifdef VIBLIVION
+        if (xString.m_data)
+            RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread's tile update reads the string this frees
+#endif
         xString.SPrintF("%i", (SInt32)fValue);
+    }
     if (fValue != fwas || IsString() || abForceChange)
     {
         OnChange();

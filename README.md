@@ -35,7 +35,7 @@ The rest of this page is viblivion's own README.
 
 ## Highlights
 
-- Native on Windows, Linux, Mac and Switch, on Vulkan.
+- Native on Windows, Linux and Mac on Vulkan, and a deko3d backend on Switch.
 - 64-bit: big mod lists no longer run out of memory.
 - Fewer open-world stutters.
 - No frame cap, stable physics at any frame rate.
@@ -55,7 +55,7 @@ Build steps for every platform, plus debugging and lint, are in the wiki's
 ## Running
 
 Download your platform's archive from [Releases](https://github.com/new-coke/viblivion/releases). Each has a
-VIBLIVION-README.txt with the steps. Every platform needs Vulkan 1.2.
+VIBLIVION-README.txt with the steps. Windows, Linux and macOS need Vulkan 1.2; the Switch renders on deko3d.
 
 - Windows: extract into your Oblivion folder and run Oblivion64.exe.
 - macOS 13.3 or newer: extract into a folder holding the game's Data, run xattr -dr com.apple.quarantine on that folder
@@ -84,17 +84,39 @@ Most settings change in-game, in the Video and Controls menus. Oblivion.ini keys
 - [Display] iAdaptiveMinScale=60: lowest resolution scale adaptive resolution drops to
 - [Display] iUIScale=100: interface size in percent, 75 to 150
 - [Display] bShowStats=0: performance overlay, toggled with L + R + Minus on a pad
+- [Display] bFSR=0: upscale a scaled scene with AMD FSR instead of bilinear filtering; Switch only, on in its preset
+- [Display] iFSRQuality=0: FSR mode, 0 sharpening over a bilinear upscale (about 1 ms a frame), 1 FSR 1's
+  edge-adaptive upscale too (about 5 ms, a little more detail); Switch only
+- [Display] fFSRSharpness=0.2: FSR sharpening in stops, 0 the sharpest; Switch only
 - [Controls] fJoystickLookSensitivity=0.002: stick look sensitivity, apart from the mouse's
-- [Controls] bAnalogMovement=1: move at the stick's angle, 0 for the original 8 directions
 - [Controls] fJoystickLookAccelStart=0.5, fJoystickLookAccelTime=0.4: stick look starts at half speed and reaches
   full speed after 0.4 seconds; a time of 0 turns it off
+- [Controls] bSwapJoystickLookAxes=0: swap look axes on a joystick that reports them the other way round
+- [Controls] bAnalogMovement=1: move at the stick's angle, 0 for the original 8 directions
 - [Controls] iConsoleKey=41: the console's key as a DirectInput code (41 is the key left of 1)
 - [Controls] iPadGlyphs=0: whose button glyphs show, 0 for the controller's own, 1 Xbox, 2 PlayStation, 3 Nintendo,
   4 Steam Deck
+- [Controls] MenuTransferOne=001DFF04, MenuTransferAll=002AFF05, MenuDropOne=001DFF08, MenuDropAll=0038FF05: the
+  item shortcut modifiers as keyboard, mouse and controller bytes (FF unbound); set in Options > Controls
 - [HAVOK] bPhysicsInterpolation=1: fixed-step physics drawn with interpolation, when iUpdateType=0
+
+Controls bound to a raw joystick are stored in the same [Controls] values, in the first byte. Language packs can
+translate the port's Controls menu texts in Data\Menus\strings.xml, under keys starting with an underscore.
 
 On Switch, bNativeResolution is 0 and bAdaptiveResolution 1, plus:
 
 - [Switch] bAutoResolution=1: 720p handheld, 1080p docked
 - [Switch] iRenderScale=100: percent of that resolution
 - [Switch] iHandheldGpuMHz=460: handheld GPU clock
+
+Environment variables the port reads, apart from developer-only ones:
+
+- VIBLIVION_USER_DIR: the folder holding saves, Oblivion.ini and Plugins.txt, in place of the one named above
+- VIBLIVION_VOICE_DEBUG=1: log the voice files the lookup tries (DebugView on Windows, stderr on Linux and macOS,
+  viblivion.log on Switch)
+
+## Credits
+
+- [gnarlyman](https://github.com/gnarlyman) and [EchoEclipseWolf](https://github.com/EchoEclipseWolf), the project's
+  other main developers.
+- Everyone else who has contributed a fix or reported a bug.

@@ -4,6 +4,7 @@
 #endif
 #include "BSHavok/bhkBlendController.h"
 #include "Port/Platform.h"
+#include "Oblivion/Interface/MenuShortcuts.h"
 #ifdef VIBLIVION_SDL
 #include "Oblivion/Interface/GamepadUI.h"
 #endif
@@ -521,10 +522,209 @@ void Controls::ForceUserAction(USERACTIONS aeAction)
     }
 }
 
+static UInt8 ConsoleKey()
+{
+#ifdef VIBLIVION
+    return (UInt8)iConsoleKey.uValue.u;
+#else
+    return 0x29;
+#endif
+}
+
+// Escape, console, screenshot and the fixed number and function keys.
+static bool ReservedControlKey(UInt8 key)
+{
+    return (key >= 1 && key <= 9) || key == ConsoleKey() ||
+        key == 0xB7 || (key >= 0x3B && key <= 0x3E);
+}
+
+namespace MenuShortcuts
+{
+    // DirectInput scan codes and SDL joystick button indices, as in the Controls menu.
+    enum { Ctrl = 0x1D, Shift = 0x2A, Alt = 0x38, LB = 4, RB = 5, LS = 8, RS = 9, Unbound = 0xFF };
+#ifdef VIBLIVION_SDL
+    enum { kShortcutDevices = DEVICE_JOYRAW + 1 };   // the raw joystick column carries shortcut binds too
+#else
+    enum { kShortcutDevices = DEVICE_COUNT };
+#endif
+    struct Shortcut
+    {
+        const char* iniKey;
+        const char* label;
+        const UInt8 defaults[kShortcutDevices];
+        UInt8 buttons[kShortcutDevices];
+    };
+#ifdef VIBLIVION_SDL
+    // The raw slot starts unbound: a plain joystick shortcuts only what the user binds.
+    static Shortcut actions[Count] = {
+        { "MenuTransferOne", "Trade / Move One", { Ctrl, Unbound, LB, Unbound }, { Ctrl, Unbound, LB, Unbound } },
+        { "MenuTransferAll", "Trade / Move All", { Shift, Unbound, RB, Unbound }, { Shift, Unbound, RB, Unbound } },
+        { "MenuDropOne", "Drop One", { Ctrl, Unbound, LS, Unbound }, { Ctrl, Unbound, LS, Unbound } },
+        { "MenuDropAll", "Drop All", { Alt, Unbound, RB, Unbound }, { Alt, Unbound, RB, Unbound } }
+    };
+#else
+    static Shortcut actions[Count] = {
+        { "MenuTransferOne", "Trade / Move One", { Ctrl, Unbound, LB }, { Ctrl, Unbound, LB } },
+        { "MenuTransferAll", "Trade / Move All", { Shift, Unbound, RB }, { Shift, Unbound, RB } },
+        { "MenuDropOne", "Drop One", { Ctrl, Unbound, LS }, { Ctrl, Unbound, LS } },
+        { "MenuDropAll", "Drop All", { Alt, Unbound, RB }, { Alt, Unbound, RB } }
+    };
+#endif
+
+    static void Reset(SInt32 scheme)
+    {
+        for (int i = 0; i < Count; ++i)
+            for (int d = 0; d < kShortcutDevices; ++d)
+                if (scheme == DEVICE_COUNT || scheme == d)
+                    actions[i].buttons[d] = actions[i].defaults[d];
+    }
+
+    const char* Label(Action action) { return (unsigned)action < Count ? actions[action].label : ""; }
+    UInt8 Get(Action action, DEVICE device)
+    {
+        if ((unsigned)action >= Count || (unsigned)device >= kShortcutDevices)
+            return Unbound;
+        return actions[action].buttons[device];
+    }
+
+    static UInt8 OtherSide(UInt8 key)
+    {
+        switch (key)
+        {
+        case Ctrl: return 0x9D;
+        case Shift: return 0x36;
+        case Alt: return 0xB8;
+        default: return Unbound;
+        }
+    }
+
+    const char* ModifierName(UInt8 key)
+    {
+        switch (key)
+        {
+        case Ctrl: return "Ctrl";
+        case Shift: return "Shift";
+        case Alt: return "Alt";
+        default: return 0;
+        }
+    }
+
+    static UInt8 CanonicalKey(UInt8 key)
+    {
+        if (key == OtherSide(Ctrl)) return Ctrl;
+        if (key == OtherSide(Shift)) return Shift;
+        if (key == OtherSide(Alt)) return Alt;
+        return key;
+    }
+
+    static UInt8 ControlButton(Controls* controls, USERACTIONS action, DEVICE device)
+    {
+        const UInt8 key = controls->GetControl(action, device);
+        return device == DEVICE_KEYBOARD ? CanonicalKey(key) : key;
+    }
+
+    // The menu consumes these inputs before a modified click can arrive.
+    static bool Conflicts(Controls* controls, Action action, DEVICE device, UInt8 button)
+    {
+        if ((unsigned)device >= DEVICE_JOYSTICK || button == Unbound)
+            return false;
+        return button == ControlButton(controls, UACTN_MENUMODE, device) ||
+            (action < DropOne && button == ControlButton(controls, UACTN_ACTIVATE, device)) ||
+            (device == DEVICE_KEYBOARD && button == CanonicalKey(ConsoleKey()));
+    }
+
+    // Gameplay binds can swap two keys. Check the resulting map, including
+    // defaults left in place when a legacy INI omits the shortcut entries.
+    static void ClearConflicts(Controls* controls, DEVICE device)
+    {
+        for (int i = 0; i < Count; ++i)
+            if (Conflicts(controls, (Action)i, device, actions[i].buttons[device]))
+                actions[i].buttons[device] = Unbound;
+    }
+
+    bool Set(Controls* controls, Action action, DEVICE device, UInt8 button)
+    {
+        if (!controls || (unsigned)action >= Count || (unsigned)device >= kShortcutDevices)
+            return false;
+        const bool drop = action == DropOne || action == DropAll;
+        if (button != Unbound)
+        {
+            if (device == DEVICE_KEYBOARD)
+            {
+                button = CanonicalKey(button);
+                // Shift already initiates a drop. Keep navigation, hotkeys and the console available.
+                if ((drop && button == Shift) || ReservedControlKey(button) || !button || button == 0x0F || button == 0x1C ||
+                    button == 0x9C || button == 0xC8 || button == 0xCB || button == 0xCD || button == 0xD0)
+                    return false;
+            }
+            if (Conflicts(controls, action, device, button))
+                return false;
+            if (device == DEVICE_MOUSE && (button == 0 || button >= 8))
+                return false;
+            // The triggers switch views. Inventory also uses LB to grab the focused item.
+            if (device == DEVICE_JOYSTICK && button != LS && button != RS && button != RB && (drop || button != LB))
+                return false;
+#ifdef VIBLIVION_SDL
+            if (device == DEVICE_JOYRAW && button >= 0x20)   // hats stay navigation; shortcuts poll buttons
+                return false;
+#endif
+
+            // Swap conflicts only within the same pair of menu actions.
+            UInt8& other = actions[action ^ 1].buttons[device];
+            if (other == button)
+                other = actions[action].buttons[device];
+        }
+        actions[action].buttons[device] = button;
+        return true;
+    }
+
+    static bool KeyHeld(Controls* controls, UInt8 key)
+    {
+        // Ctrl, Shift and Alt count once pressed in the menu, as retail's Shift-click: Run or Sneak held from play does not
+        const SInt32 bit = key == Ctrl ? 2 : key == Shift ? 4 : key == Alt ? 1 : 0;
+        if (bit)
+            return (InterfaceManager::Instance(false, true)->iModifierKeys & bit) != 0;
+        return key != Unbound && controls->GetKeyboardButton(key, TF_NORMAL);
+    }
+
+    static bool Held(Controls* controls, Action action)
+    {
+        const UInt8* buttons = actions[action].buttons;
+#ifdef VIBLIVION_SDL
+        const UInt8 ucRaw = buttons[DEVICE_JOYRAW];
+        const SInt32 iRaw = ucRaw != Unbound && ucRaw < 0x20 ? controls->GetRawPadIndex() : -1;
+        const bool bRaw = iRaw >= 0 && controls->GetJoystickButton(iRaw, ucRaw, TF_NORMAL) != 0;
+        if (controls->IsPadInUse())
+        {
+            // Menu input is polled even with bUse Joystick=0.
+            const UInt8 button = buttons[DEVICE_JOYSTICK];
+            return (button != Unbound && (controls->GetPadButtonState(GamepadUI::PadButton(button)) & 1)) || bRaw;
+        }
+        if (bRaw)
+            return true;
+#endif
+        return KeyHeld(controls, buttons[DEVICE_KEYBOARD]) ||
+            (buttons[DEVICE_MOUSE] != Unbound && controls->GetMouseButton(buttons[DEVICE_MOUSE], TF_NORMAL));
+    }
+
+    SInt32 TransferCount(Controls* controls, SInt32 stack)
+    {
+        return Held(controls, TransferOne) ? 1 : Held(controls, TransferAll) ? stack : -1;
+    }
+
+    SInt32 DropCount(Controls* controls, SInt32 stack)
+    {
+        return Held(controls, DropOne) ? 1 : Held(controls, DropAll) ? stack : -1;
+    }
+}
+
 // Name src: inferred.
 // FUNCTION PC1.2.1 0x00403960 XB1.2.1 ? PC1.2 0x00403970 PC1.1 0x004036D0 PC1.0 0x00403630 XB1.0 ?.
 void Controls::ResetControlMap(SInt32 scheme)
 {
+#ifdef VIBLIVION
+    MenuShortcuts::Reset(scheme);
+#endif
     for (SInt32 i = 0; i < 0x1D; ++i)
     {
         if (scheme >= 0)
@@ -536,6 +736,9 @@ void Controls::ResetControlMap(SInt32 scheme)
                     cControlMap[0][i] = 0xFF;
                     cControlMap[1][i] = 0xFF;
                     cControlMap[2][i] = 0xFF;
+#ifdef VIBLIVION_SDL
+                    cControlMap[DEVICE_JOYRAW][i] = 0xFF;
+#endif
                 }
             }
             else
@@ -572,6 +775,9 @@ void Controls::ResetControlMap(SInt32 scheme)
         cControlMap[0][26] = 63;
         cControlMap[0][27] = 67;
         cControlMap[0][28] = 44;
+#ifdef VIBLIVION
+        MenuShortcuts::ClearConflicts(this, DEVICE_KEYBOARD);
+#endif
     }
     if (scheme == 1 || scheme == 3)
     {
@@ -586,12 +792,14 @@ void Controls::ResetControlMap(SInt32 scheme)
 #endif
     {
 #ifdef VIBLIVION_SDL
-        if (port::InputPadIsController(0))
-        {
-            SetXboxJoystickDefaults();
-            return;
-        }
-#endif
+        if (scheme == 3)
+            SetRawJoystickDefaults();   // reset-all cleared the raw row: fill it with the fresh layout
+        // The controller row only ever gets the Xbox layout: retail's raw list would double-map a
+        // plain joystick that binds in its own column now. Reset always restores it, as main did
+        // for its single pad row - the column is display-only until a Game Controller attaches.
+        SetXboxJoystickDefaults();
+        return;
+#else
         cControlMap[2][9] = 0;
         cControlMap[2][13] = 1;
         cControlMap[2][8] = 2;
@@ -603,7 +811,7 @@ void Controls::ResetControlMap(SInt32 scheme)
         cControlMap[2][6] = 8;
         cControlMap[2][4] = 9;
         cControlMap[2][16] = 10;
-        cControlMap[2][29] = 11;
+        cControlMap[2][29] = 11;   // retail writes one byte past the 0x1D actions; the SDL map has the raw row there
         cControlMap[2][18] = 32;
         cControlMap[2][19] = 33;
         cControlMap[2][20] = 34;
@@ -612,6 +820,7 @@ void Controls::ResetControlMap(SInt32 scheme)
         cControlMap[2][23] = 37;
         cControlMap[2][24] = 38;
         cControlMap[2][25] = 39;
+#endif
     }
 }
 
@@ -824,7 +1033,11 @@ SInt32 Controls::GetUserAction(USERACTIONS aeAction, TOGGLE_FLAGS aeToggleFlags)
     if (aeAction < 0x1D)
     {
         SInt32 iretVal = 0;
+#ifdef VIBLIVION_SDL
+        for (SInt32 n = 0; n <= DEVICE_JOYRAW; n++)   // the raw column reads its pad, not the controller's
+#else
         for (SInt32 n = 0; n < 3; n++)
+#endif
         {
             if (cControlMap[n][aeAction] != 0xFF)
                 iretVal += GetMappedActionPerformed((DEVICE)n, cControlMap[n][aeAction], aeToggleFlags);
@@ -845,11 +1058,7 @@ SInt32 Controls::GetUserAction(USERACTIONS aeAction, TOGGLE_FLAGS aeToggleFlags)
             && ((GetPadButtonState(8) | GetPadButtonState(9)) & 0x10))
             return 1;
 #endif
-#ifdef VIBLIVION
-        return GetKeyboardButton((UInt8)iConsoleKey.uValue.u, 1);
-#else
-        return GetKeyboardButton(0x29, 1);
-#endif
+        return GetKeyboardButton(ConsoleKey(), 1);
     case UACTN_SCREENSHOT:
         return GetKeyboardButton(0xB7, 1);
     default:
@@ -914,10 +1123,13 @@ void Controls::SetActionMapping(USERACTIONS aeAction, DEVICE aeDevice, UInt8 acK
 {
     if (aeDevice == DEVICE_KEYBOARD && (acKeyOrButton == 0xB7 || acKeyOrButton == 1))
         return;
-    if (aeDevice == DEVICE_KEYBOARD && acKeyOrButton == 0x29)
+    if (aeDevice == DEVICE_KEYBOARD && acKeyOrButton == ConsoleKey())
         return;
     ClearControlButton(aeDevice, acKeyOrButton);
     cControlMap[aeDevice][aeAction] = acKeyOrButton;
+#ifdef VIBLIVION
+    MenuShortcuts::ClearConflicts(this, aeDevice);
+#endif
 }
 
 #ifdef XENON
@@ -1037,6 +1249,18 @@ SInt32 Controls::GetMappedActionPerformed(DEVICE aeDevice, UInt8 key, TOGGLE_FLA
     if (key == 0xFF)
         return 0;
 #endif
+#ifdef VIBLIVION_SDL
+    if (aeDevice == DEVICE_JOYRAW)
+    {
+        const SInt32 iRaw = GetRawPadIndex();
+        if (iRaw < 0)
+            return 0;
+        UInt8 ucRawKey = (UInt8)key;
+        if (ucRawKey < 0x20)
+            return GetJoystickButton(iRaw, ucRawKey, aeToggleFlags);
+        return GetJoystickHat(iRaw, 0) == ucRawKey;
+    }
+#endif
     switch (aeDevice)
     {
     case DEVICE_KEYBOARD:
@@ -1046,14 +1270,39 @@ SInt32 Controls::GetMappedActionPerformed(DEVICE aeDevice, UInt8 key, TOGGLE_FLA
     case DEVICE_NONE:
         return 0;
     }
+#ifdef VIBLIVION_SDL
+    const SInt32 iJoystick = aeDevice == DEVICE_JOYSTICK ? GetControllerPadIndex() : aeDevice - 2;
+#else
     SInt32 iJoystick = aeDevice - 2;
-    if (iJoystick >= joystickCount)
+#endif
+    if (iJoystick < 0 || iJoystick >= joystickCount)
         return 0;
     UInt8 ucKey = (UInt8)key;
     if (ucKey < 0x20)
         return GetJoystickButton(iJoystick, ucKey, aeToggleFlags);
     return GetJoystickHat(iJoystick, 0) == ucKey;
 }
+
+#ifdef VIBLIVION_SDL
+// The raw column drives the first pad SDL has not recognized as a Game Controller; -1 when there is none.
+SInt32 Controls::GetRawPadIndex()
+{
+    for (SInt32 i = 0; i < joystickCount; ++i)
+        if (!port::InputPadIsController(i))
+            return i;
+    return -1;
+}
+
+// The controller-column rows read the first recognized game controller only: a raw stick binds in
+// its own column, so the two rows never fire for the same pad.
+SInt32 Controls::GetControllerPadIndex()
+{
+    for (SInt32 i = 0; i < joystickCount; ++i)
+        if (port::InputPadIsController(i))
+            return i;
+    return -1;
+}
+#endif
 
 // Name & args src: OR PDB.
 // FUNCTION PC1.2.1 0x004032D0 XB1.2.1 ? PC1.2 0x004032E0 PC1.1 0x00403350 PC1.0 0x004032B0 XB1.0 ?.
@@ -1234,9 +1483,13 @@ void Controls::EnableJoysticks(bool abEnable)
 bool Controls::SetControl(USERACTIONS aeAction, DEVICE aeDevice, UInt8 ucControlValue)
 {
     // Escape, the console key and the hotkeys stay bound on the keyboard.
+#ifdef VIBLIVION
+    if (aeDevice == DEVICE_KEYBOARD && ReservedControlKey(ucControlValue))
+#else
     if (aeDevice == DEVICE_KEYBOARD && (ucControlValue == 1 || ucControlValue == 0x29 || ucControlValue == 0xB7 || ucControlValue == 2 || ucControlValue == 3 || ucControlValue == 4
         || ucControlValue == 5 || ucControlValue == 6 || ucControlValue == 7 || ucControlValue == 8 || ucControlValue == 9 || ucControlValue == 0x3B
         || ucControlValue == 0x3C || ucControlValue == 0x3D || ucControlValue == 0x3E))
+#endif
         return false;
     for (SInt32 eAction = 0; eAction < 0x1D; eAction++)
     {
@@ -1247,6 +1500,9 @@ bool Controls::SetControl(USERACTIONS aeAction, DEVICE aeDevice, UInt8 ucControl
         }
     }
     cControlMap[aeDevice][aeAction] = ucControlValue;
+#ifdef VIBLIVION
+    MenuShortcuts::ClearConflicts(this, aeDevice);
+#endif
     return true;
 }
 
@@ -1464,6 +1720,12 @@ inline void Controls::LoadControl(USERACTIONS action, UInt32 controlValue)
     cControlMap[0][action] = controlValue >> 16;
     cControlMap[1][action] = controlValue >> 8;
     cControlMap[2][action] = controlValue;
+#ifdef VIBLIVION_SDL
+    // The raw column packs offset by one, so a zero top byte means unbound and stays the
+    // pre-split legacy value; a raw button byte B is written as B+1.
+    const UInt8 ucPackedRaw = (UInt8)(controlValue >> 24);
+    cControlMap[DEVICE_JOYRAW][action] = ucPackedRaw ? ucPackedRaw - 1 : 0xFF;
+#endif
 }
 
 // Keyboard, mouse and joystick bindings of a control packed into one value.
@@ -1471,7 +1733,13 @@ inline void Controls::LoadControl(USERACTIONS action, UInt32 controlValue)
 // FUNCTION PC1.2.1 INLINEE XB1.2.1 ? PC1.2 INLINEE PC1.1 INLINEE PC1.0 INLINEE XB1.0 ?.
 inline SInt32 Controls::GetControlValue(USERACTIONS action)
 {
+#ifdef VIBLIVION_SDL
+    const UInt8 ucRaw = GetControl(action, DEVICE_JOYRAW);
+    return (SInt32)(((UInt32)(ucRaw == 0xFF ? 0 : ucRaw + 1) << 24) | ((UInt32)GetControl(action, DEVICE_KEYBOARD) << 16)
+        | ((UInt32)GetControl(action, DEVICE_MOUSE) << 8) | (UInt32)GetControl(action, DEVICE_JOYSTICK));
+#else
     return (GetControl(action, DEVICE_KEYBOARD) << 16) | (GetControl(action, DEVICE_MOUSE) << 8) | GetControl(action, DEVICE_JOYSTICK);
+#endif
 }
 
 #ifndef XENON  // DirectInput; the Xbox reads pads through XInput
@@ -1502,6 +1770,31 @@ void Controls::LoadControls()
                     LoadControl((USERACTIONS)control, strtol(message, &pstop, 16));
                 }
             }
+#ifdef VIBLIVION
+            MenuShortcuts::ClearConflicts(this, DEVICE_KEYBOARD);
+            MenuShortcuts::ClearConflicts(this, DEVICE_MOUSE);
+            for (int i = 0; i < MenuShortcuts::Count; ++i)
+            {
+                if (!GetPrivateProfileString("Controls", MenuShortcuts::actions[i].iniKey, 0, message, sizeof(message), piniPath))
+                    continue;
+                UInt32 value = strtoul(message, &pstop, 16);
+#ifdef VIBLIVION_SDL
+                // Same layout as the action rows: the raw button rides the top byte, offset by one;
+                // files written before the split carry 00 there and leave the raw slot unbound.
+                if (pstop != message && !*pstop)
+                {
+                    for (int d = 0; d < DEVICE_COUNT; ++d)
+                        MenuShortcuts::Set(this, (MenuShortcuts::Action)i, (DEVICE)d, (UInt8)(value >> (16 - d * 8)));
+                    if (value > 0xFFFFFF)
+                        MenuShortcuts::Set(this, (MenuShortcuts::Action)i, DEVICE_JOYRAW, (UInt8)((UInt8)(value >> 24) - 1));
+                }
+#else
+                if (pstop != message && !*pstop && value <= 0xFFFFFF)
+                    for (int d = 0; d < DEVICE_COUNT; ++d)
+                        MenuShortcuts::Set(this, (MenuShortcuts::Action)i, (DEVICE)d, (UInt8)(value >> (16 - d * 8)));
+#endif
+            }
+#endif
         }
         pCollection->Close();
     }
@@ -1545,6 +1838,7 @@ extern SettingT<INISettingCollection> fJoystickLookLRMult;
 extern SettingT<INISettingCollection> fJoystickMoveFBMult;
 extern SettingT<INISettingCollection> fJoystickMoveLRMult;
 extern SettingT<INISettingCollection> fJoystickLookSensitivity;
+extern SettingT<INISettingCollection> bSwapJoystickLookAxes;
 
 // The PC game's Oblivion_default.ini binds a generic DirectInput pad: Use on button 7, Block on 6, Sneak on 10. On this
 // joystick's buttons that is Use on Menu, Block on View, Sneak on LT and nothing on RT.
@@ -1560,16 +1854,10 @@ SettingT<INISettingCollection> iSwitchPadLayout("iSwitchPadLayout:Controls", 0);
 
 void Controls::BindUnboundXboxJoystick()
 {
-    if (!(controlFlags & 1) || !port::InputPadIsController(0))
+    if (!(controlFlags & 1))
         return;
-#ifdef __SWITCH__
-    if (iSwitchPadLayout.uValue.i < 3)   // 3: Skyrim's Switch layout (1: B jump, X menus; 2: X ready, Y jump)
-    {
-        iSwitchPadLayout.uValue.i = 3;
-        SetXboxJoystickDefaults();
-    }
-#endif
     // Shipped look multipliers turn a full stick into under one mouse count, which truncates to no turning.
+    // Raw joysticks get the same floor: they never reach the controller-only defaults below.
     if (fJoystickLookLRMult.uValue.f < 0.05f)
         fJoystickLookLRMult.uValue.f = 0.25f;
     if (fJoystickLookUDMult.uValue.f < 0.05f)
@@ -1579,6 +1867,26 @@ void Controls::BindUnboundXboxJoystick()
         fJoystickMoveFBMult.uValue.f = 0.97f;
     if (fJoystickMoveLRMult.uValue.f >= 0.98f)
         fJoystickMoveLRMult.uValue.f = 0.97f;
+    // Inis from before the split keep a raw pad's binds in the controller row, which main read from
+    // joystick 0: a raw pad with no controller attached takes them over instead of the fresh layout.
+    if (GetControllerPadIndex() < 0 && GetRawPadIndex() >= 0)
+    {
+        SInt32 i = 0;
+        while (i < 0x1D && cControlMap[DEVICE_JOYRAW][i] == 0xFF)
+            ++i;
+        if (i == 0x1D)
+            memcpy(cControlMap[DEVICE_JOYRAW], cControlMap[DEVICE_JOYSTICK], 0x1D);
+    }
+    SetRawJoystickDefaults();   // a raw pad with nothing bound gets its own column filled
+    if (GetControllerPadIndex() < 0)   // the controller may sit behind a raw pad at index 0
+        return;
+#ifdef __SWITCH__
+    if (iSwitchPadLayout.uValue.i < 3)   // 3: Skyrim's Switch layout (1: B jump, X menus; 2: X ready, Y jump)
+    {
+        iSwitchPadLayout.uValue.i = 3;
+        SetXboxJoystickDefaults();
+    }
+#endif
     bool bUnbound = true, bPcDefaults = true;
     for (SInt32 i = 0; i < 0x1D; ++i)
     {
@@ -1587,6 +1895,41 @@ void Controls::BindUnboundXboxJoystick()
     }
     if (bUnbound || bPcDefaults)
         SetXboxJoystickDefaults();
+}
+
+// Generic pads number their buttons in the Xbox order far more often than not, so the raw column
+// starts from the same layout. Buttons and hats the pad does not report stay unbound, and a row
+// that was ever bound (an ini written by this build) keeps exactly what it saved.
+void Controls::SetRawJoystickDefaults()
+{
+    SInt32 iRaw = GetRawPadIndex();
+    if (iRaw < 0)
+        return;
+    for (SInt32 i = 0; i < 0x1D; ++i)
+    {
+        if (cControlMap[DEVICE_JOYRAW][i] != 0xFF)
+            return;
+    }
+    // Generic DirectInput order (what an unnamed pad reports): A, B, X, Y, LB, RB, LT, RT, Back,
+    // Start, L3, R3. The recognised-controller table below uses SDL's Xbox numbering instead.
+    enum { A, B, X, Y, LB, RB, LT, RT, BACK, START, LS, RS };
+    struct { SInt32 eAction; UInt8 ucButton; } kaMap[] =
+    {
+        { UACTN_ACTIVATE, A }, { UACTN_MENUMODE, B }, { UACTN_RDYITEM, X }, { UACTN_JUMP, Y },
+        { UACTN_GRAB, LB }, { UACTN_CAST, RB }, { UACTN_BLOCK, LT }, { UACTN_USE, RT },
+        { UACTN_RESTMENU, BACK }, { UACTN_CROUCH, LS }, { UACTN_TOGGLEPOV, RS },
+    };   // Start stays unbound: it opens the exit menu hardwired
+    const SInt32 iButtons = GetButtonCount(iRaw);
+    for (UInt32 i = 0; i < sizeof(kaMap) / sizeof(kaMap[0]); ++i)
+    {
+        if (kaMap[i].ucButton < iButtons)
+            cControlMap[DEVICE_JOYRAW][kaMap[i].eAction] = kaMap[i].ucButton;
+    }
+    if (GetHatCount(iRaw) > 0)
+    {
+        for (SInt32 i = 0; i < 8; ++i)
+            cControlMap[DEVICE_JOYRAW][UACTN_QUICK1 + i] = (UInt8)(HAT_UP + i);
+    }
 }
 #endif
 
@@ -1608,16 +1951,34 @@ void Controls::SaveControls()
         pCollection->WriteSetting(Controls::fControlVersion);
 #ifdef VIBLIVION_SDL
         pCollection->WriteSetting(fJoystickLookSensitivity);   // the Controls menu's stick look slider
+        pCollection->WriteSetting(bSwapJoystickLookAxes);      // and the menu's raw-joystick look-axis swap
 #endif
         for (SInt32 i = 0; i < 0x1D; ++i)
         {
+#ifdef VIBLIVION_SDL
+            sprintf(message, "%08X", (UInt32)GetControlValue((USERACTIONS)i));   // top byte: the raw column
+#else
             sprintf(message, "%08X", GetControlValue((USERACTIONS)i));
+#endif
 #if OBLIVION_VERSION < OBLIVION_1_1_425
             WritePrivateProfileString("Controls", psUserActions[i] ? *psUserActions[i] : 0, message, piniPath);
 #else
             WritePrivateProfileString("Controls", userActionKeys[i], message, piniPath);
 #endif
         }
+#ifdef VIBLIVION
+        for (int i = 0; i < MenuShortcuts::Count; ++i)
+        {
+            const UInt8* buttons = MenuShortcuts::actions[i].buttons;
+#ifdef VIBLIVION_SDL
+            const UInt8 ucRaw = buttons[DEVICE_JOYRAW];
+            sprintf(message, "%08X", ((UInt32)(ucRaw == 0xFF ? 0 : ucRaw + 1) << 24) | (buttons[0] << 16) | (buttons[1] << 8) | buttons[2]);
+#else
+            sprintf(message, "%08X", (buttons[0] << 16) | (buttons[1] << 8) | buttons[2]);
+#endif
+            WritePrivateProfileString("Controls", MenuShortcuts::actions[i].iniKey, message, piniPath);
+        }
+#endif
         pCollection->Close();
     }
 }

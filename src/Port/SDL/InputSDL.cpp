@@ -230,9 +230,11 @@ namespace port
 
     static UInt8 s_aucHarnessKey[256];   // InputVirtualKey: pressed for one poll, focus or not
 
-    void InputVirtualKey(UInt8 aucDik)
+    void InputVirtualKey(UInt8 aucDik, bool abBuffered)
     {
         s_aucHarnessKey[aucDik] = 1;
+        if (!abBuffered)
+            return;
         for (int i = 0; i < 2 && s_uiKeyCount < 32; ++i)
         {
             KeyEvent& k = s_akKeys[(s_uiKeyHead + s_uiKeyCount++) & 31];
@@ -241,12 +243,26 @@ namespace port
         }
     }
 
+    void InputVirtualKeyEvent(UInt8 aucDik, bool abDown)
+    {
+        if (s_uiKeyCount < 32)
+        {
+            KeyEvent& k = s_akKeys[(s_uiKeyHead + s_uiKeyCount++) & 31];
+            k.ucKey = aucDik;
+            k.bDown = abDown;
+        }
+    }
+
+    static UInt8 s_aucHarnessHeld[256];
+
+    void InputVirtualKeyHold(UInt8 aucDik, bool abHeld) { s_aucHarnessHeld[aucDik] = abHeld; }
+
     void InputPollKeyboard(UInt8 aucKeys[256])
     {
         memset(aucKeys, 0, 256);
         for (int i = 0; i < 256; ++i)
         {
-            if (s_aucHarnessKey[i])
+            if (s_aucHarnessKey[i] || s_aucHarnessHeld[i])
                 aucKeys[i] = 0x80;
         }
         memset(s_aucHarnessKey, 0, sizeof(s_aucHarnessKey));
@@ -268,6 +284,10 @@ namespace port
         memset(s_aucKeyLatch, 0, sizeof(s_aucKeyLatch));
     }
 
+    static bool s_bHarnessLeft;
+
+    void InputVirtualMouseLeft(bool abDown) { s_bHarnessLeft = abDown; }
+
     void InputPollMouse(MouseState& akState)
     {
         memset(&akState, 0, sizeof(akState));
@@ -276,6 +296,8 @@ namespace port
         SInt32 iWheel = s_iWheel;
         s_uiButtonLatch = 0;
         s_iWheel = 0;
+        if (s_bHarnessLeft)
+            akState.aucButtons[0] = 0x80;
         if (!IsWindowActive())
             return;
         akState.lX = iX;
@@ -368,6 +390,19 @@ namespace port
         }
         memset(s_akPads, 0, sizeof(s_akPads));
         s_uiPadCount = 0;
+    }
+
+    UInt32 InputXPadJoystick(UInt32 auiPad)
+    {
+        if (auiPad < 4 && s_apXPad[auiPad])
+        {
+            for (UInt32 i = 0; i < s_uiPadCount; ++i)
+            {
+                if (s_akPads[i].pController == s_apXPad[auiPad])
+                    return i;
+            }
+        }
+        return s_uiPadCount;
     }
 
     bool InputPadIsController(UInt32 auiPad)
@@ -486,6 +521,11 @@ namespace port
         if (auiPad < 4 && s_apXPad[auiPad])
             SDL_GameControllerRumble(s_apXPad[auiPad], ausLow, ausHigh, (ausLow || ausHigh) ? 5000 : 0);   // XInputManager stops it
     }
+
+    // Raw legacy joysticks: swap right-stick look axes for the 4-axis layout variant.
+    static bool s_bSwapJoystickLookAxes = false;
+
+    void InputSetSwapJoystickLookAxes(bool abSwap) { s_bSwapJoystickLookAxes = abSwap; }
 
 #ifdef __linux__
     static SInt32 s_iSteamDeck = -1;
@@ -674,11 +714,31 @@ namespace port
         SDL_Joystick* pStick = kPad.pJoystick;
         if (!pStick || !SDL_JoystickGetAttached(pStick))
             return false;
-        SInt32* apiAxes[6] = { &akState.lX, &akState.lY, &akState.lZ, &akState.lRx, &akState.lRy, &akState.lRz };
         int iAxes = SDL_JoystickNumAxes(pStick), iButtons = SDL_JoystickNumButtons(pStick);
         int iHats = SDL_JoystickNumHats(pStick);
-        for (int i = 0; i < iAxes && i < 6; ++i)
-            *apiAxes[i] = Axis(Unit(SDL_JoystickGetAxis(pStick, i)), fDz);
+        auto ReadAxis = [&](int iAxis) -> SInt32 { return Axis(Unit(SDL_JoystickGetAxis(pStick, iAxis)), fDz); };
+        if (iAxes == 4)
+        {
+            // A 4-axis legacy pad is one stick pair: axes 0 and 1 the left stick, axes 2 and 3 the
+            // right stick. Engine look reads lZ for left/right and lRz for up/down; a linear copy
+            // stops at lRx and leaves the vertical half dead, so fill lRz from the right stick and
+            // retarget lZ with the toggle, keeping main's slots (lZ = axis 2, lRx = axis 3) intact
+            // so an iJoystickLook* axis setting behaves as on main. The usual order reports X
+            // before Y; pads that report it reversed (e.g. MegaWorld 07b5:0312) turn "swap look
+            // axes" on. Devices with more axes stay on the linear copy, where every axis the user
+            // named in iJoystickLook* still reaches the engine.
+            akState.lX = ReadAxis(0);
+            akState.lY = ReadAxis(1);
+            akState.lZ = ReadAxis(s_bSwapJoystickLookAxes ? 3 : 2);
+            akState.lRx = ReadAxis(3);
+            akState.lRz = ReadAxis(s_bSwapJoystickLookAxes ? 2 : 3);
+        }
+        else
+        {
+            SInt32* apiAxes[6] = {&akState.lX, &akState.lY, &akState.lZ, &akState.lRx, &akState.lRy, &akState.lRz};
+            for (int i = 0; i < iAxes && i < 6; ++i)
+                *apiAxes[i] = ReadAxis(i);
+        }
         for (int i = 0; i < iButtons && i < 32; ++i)
         {
             if (SDL_JoystickGetButton(pStick, i))

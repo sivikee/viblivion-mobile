@@ -1,5 +1,8 @@
 // File src: OR PDB (W:/Altar/Oblivion/Sources/Oblivion/Interface/FaderManager.cpp).
 #include "Gamebryo2.0/CORELIBS/NiMain/NiAlphaProperty.h"
+#ifdef VIBLIVION
+#include "RenderThread.h"
+#endif
 #include "Gamebryo2.0/CORELIBS/NiMain/NiDirectionalLight.h"
 #include "Gamebryo2.0/CORELIBS/NiMain/NiMaterialProperty.h"
 #include "Gamebryo2.0/CORELIBS/NiMain/NiNode.h"
@@ -128,6 +131,9 @@ void FaderManager::AddRoot(NiNode* apNode, float afOneToOneDistance, bool abBelo
 // FUNCTION PC1.2.1 0x005732D0 XB1.2.1 0x822CB588 PC1.2 0x005731F0 PC1.1 0x00566540 PC1.0 0x00566720 XB1.0 ?.
 void FaderManager::CreateFader(FADER_ENUM aeFader, float afFadeSpeed)
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread culls the menu roots this attaches to
+#endif
     if (FaderData[aeFader].pRoot)
     {
         if (FaderData[aeFader].bFadingIn)
@@ -189,6 +195,9 @@ void FaderManager::CreateFader(FADER_ENUM aeFader, float afFadeSpeed)
 // FUNCTION PC1.2.1 0x00572EC0 XB1.2.1 0x822CBA60 PC1.2 0x00572DE0 PC1.1 0x00566160 PC1.0 0x00566340 XB1.0 ?.
 void FaderManager::RemoveFader(FADER_ENUM aeFader, bool abForce)
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the render thread culls the menu roots this detaches from
+#endif
     NiNode* pRoot = FaderData[aeFader].pRoot;
     FADER_DATA* pFader = &FaderData[aeFader];
     if (pRoot)
@@ -204,6 +213,25 @@ void FaderManager::RemoveFader(FADER_ENUM aeFader, bool abForce)
         tes->ShowLoadingMenu(false, 0, 0);
     }
 }
+
+#ifdef VIBLIVION
+// Quit with the Rest/Wait menu open: WinMain frees the menu scene graph (Main::FreeMenuRootNode) before
+// Interface::Free. That deletes the fader nodes but leaves FaderData[].pRoot pointing at them, and
+// ~SleepWaitMenu then calls RemoveFader, which calls DetachChild through the deleted node's null parent.
+void FaderManager::ReleaseFaders()
+{
+    for (SInt32 i = 0; i < 3; i++)
+    {
+        FADER_DATA* pFader = &FaderData[i];
+        NiNode* pRoot = pFader->pRoot;
+        pFader->pRoot = 0;
+        pFader->fAlpha = 0.0f;
+        pFader->bFadingIn = false;
+        if (pRoot && ((NiAVObject*)pRoot)->GetParent())
+            ((NiAVObject*)pRoot)->GetParent()->DetachChild((NiAVObject*)pRoot);
+    }
+}
+#endif
 
 // Name & args src: OR PDB.
 // FUNCTION PC1.2.1 0x00572DF0 XB1.2.1 ? PC1.2 0x00572D10 PC1.1 0x00566090 PC1.0 0x00566270 XB1.0 ?.

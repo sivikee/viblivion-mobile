@@ -98,9 +98,9 @@ void PauseMenu::DoClick(SInt32 aiID, Tile* apTarget)
     else if (aiID == 8)
     {
 #ifdef VIBLIVION_IOS // an iOS app leaves by the Home Screen: Main Menu, without Exit
-        Interface::CreateMessageMenu(sReturnToMainMenu.uValue.str, ClickButtonCancel, 1, sCancel.uValue.str, sMainMenu.uValue.str, 0);
+        Interface::CreateMessageMenu(sReturnToMainMenu.uValue.str, ClickButtonCancel, 1, sCancel.uValue.str, sMainMenu.uValue.str, (const char*)0);
 #else
-        Interface::CreateMessageMenu(sReturnToMainMenu.uValue.str, ClickButtonCancel, 1, sCancel.uValue.str, sMainMenu.uValue.str, sExitGameAffirm.uValue.str, 0);
+        Interface::CreateMessageMenu(sReturnToMainMenu.uValue.str, ClickButtonCancel, 1, sCancel.uValue.str, sMainMenu.uValue.str, sExitGameAffirm.uValue.str, (const char*)0);
 #endif
         DoLeave(8, apTarget);
     }
@@ -180,7 +180,7 @@ void PauseMenu::Close()
     {
         if (!tes->GetInterior() && tes->GetWorldSpace()->GetDistantLODFlag(DLOD_HAS_LAND) && bDisplayLODLandINI.uValue.b)
         {
-            Interface::CreateMessageMenu(sLoadingLOD.uValue.str, 0, 0, 0, 0);
+            Interface::CreateMessageMenu(sLoadingLOD.uValue.str, 0, 0, 0, (const char*)0);
             DWORD istartTime = GetTickCount();
             while (GetTickCount() < istartTime + 1000)
             {

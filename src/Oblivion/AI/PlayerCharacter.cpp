@@ -1,5 +1,8 @@
 // File src: OR PDB (W:/Altar/Oblivion/Sources/Oblivion/AI/PlayerCharacter.cpp).
 #include "BSHavok/bhkBlendController.h"
+#ifdef VIBLIVION
+#include "RenderThread.h"
+#endif
 #ifdef VIBLIVION_OBSE
 #include "OBSE/Hooks.h"
 #endif
@@ -449,6 +452,10 @@ SettingT<INISettingCollection> fDlgLookMult("fDlgLookMult:Interface", 0.3f);
 // DEST PC1.2.1 0x00A25C80 XB1.2.1 ? PC1.2 0x00A259A0 PC1.1 0x009F9FE0 PC1.0 0x009E8960 XB1.0 ?.
 // GLOBAL PC1.2.1 0x00B14F38 XB1.2.1 ? PC1.2 0x00B14F38 PC1.1 0x00AFDF9C PC1.0 0x00AE4844 XB1.0 ?. Name src: OR PDB
 SettingT<INISettingCollection> bInvertYValues("bInvertYValues:Controls", false);
+#ifdef VIBLIVION_SDL
+// Swap raw-joystick look axes for 4-axis pads whose Z/Rz are reversed (Controls menu, InputSDL).
+SettingT<INISettingCollection> bSwapJoystickLookAxes("bSwapJoystickLookAxes:Controls", false);
+#endif
 // INIT PC1.2.1 0x009FE360 XB1.2.1 ? PC1.2 0x009FE080 PC1.1 0x009D1500 PC1.0 0x009C1330 XB1.0 ?.
 // DEST PC1.2.1 0x00A25CB0 XB1.2.1 ? PC1.2 0x00A259D0 PC1.1 0x009F9FF0 PC1.0 0x009E8970 XB1.0 ?.
 // GLOBAL PC1.2.1 0x00B14F40 XB1.2.1 ? PC1.2 0x00B14F40 PC1.1 0x00AFE038 PC1.0 0x00AE48E0 XB1.0 ?. Name src: OR PDB
@@ -10622,6 +10629,18 @@ void PlayerCharacter::UpdateMouseSpring(float afTimeDelta)
     spGrabSpring->SetMousePosition(springPos);
 }
 
+#ifdef VIBLIVION
+static struct
+{
+    bool bPending;
+    NiPoint3 kPos, kDir, kLocation;
+    float fAngle;
+    TESWorldSpace* pWorld;
+    TESObjectCELL* pInterior;
+    SInt32 iGridX, iGridY;
+} s_kGrassHeld;
+#endif
+
 // Moves the player into a cell at a position and angle. It leaves the old cell (with the horse), then for an interior
 // starts its music and loads it around the position; for an exterior it clears the loaded cells when the world space
 // changes, starts the music, changes the world space and loads the cell grid around the position. It enters the new
@@ -10631,6 +10650,9 @@ void PlayerCharacter::UpdateMouseSpring(float afTimeDelta)
 // FUNCTION PC1.2.1 0x0066EAF0 XB1.2.1 0x8240C600 PC1.2 0x0066E5B0 PC1.1 0x00657E20 PC1.0 0x00658080 XB1.0 ?.
 void PlayerCharacter::PositionPlayer(NiPoint3 aPos, NiPoint3 aAngle, TESObjectCELL* apCell, bool abResetWeather)
 {
+#ifdef VIBLIVION
+    s_kGrassHeld.bPending = false;  // the move updates grass for the new place
+#endif
     TESWorldSpace* pcurrworld = GetWorldSpace();
     TESWorldSpace* ptargetworld = apCell->GetWorldSpace();
     GridDistantArray::UpdateCityFlag(pcurrworld, ptargetworld);
@@ -11032,12 +11054,48 @@ void PlayerCharacter::UpdateCamera(bool abForce)
     kcurDir.Unitize();
     if (fabs(kMoved.Length()) > 64.0f || kcurDir * s_kGrassDir < (float)(1.0f - (fHalfFov - 0.6000000238418579)) || abForce)
     {
+#ifdef VIBLIVION
+        // Grass chunk drops wait for the render thread: hold until before Swap.
+        if (RenderThreadBusyOnMain())
+        {
+            s_kGrassHeld.bPending = true;
+            s_kGrassHeld.kPos = currentPos;
+            s_kGrassHeld.kDir = kcurDir;
+            s_kGrassHeld.fAngle = (float)(fHalfFov - 0.25);
+            s_kGrassHeld.kLocation = GetLocationOnReference();
+            s_kGrassHeld.pWorld = tes->GetWorldSpace();
+            s_kGrassHeld.pInterior = tes->GetInterior();
+            s_kGrassHeld.iGridX = tes->GetCurrentGridX();
+            s_kGrassHeld.iGridY = tes->GetCurrentGridY();
+        }
+        else
+        {
+            s_kGrassHeld.bPending = false;
+#endif
         TESTerrainLODManager::UpdateGrass(currentPos, kcurDir, fHalfFov - 0.25);
         TESTerrainLODManager::UpdateLODTerrain(GetLocationOnReference(), false);
+#ifdef VIBLIVION
+        }
+#endif
         s_kGrassPos = NiPoint3(currentPos.x, currentPos.y, 0.0f);
         s_kGrassDir = kcurDir;
     }
 }
+
+#ifdef VIBLIVION
+void GrassRunDeferredUpdate()
+{
+    if (!s_kGrassHeld.bPending)
+        return;
+    s_kGrassHeld.bPending = false;
+    // Dropped after a door or teleport; a walked grid step keeps it.
+    if (tes->GetWorldSpace() != s_kGrassHeld.pWorld || tes->GetInterior() != s_kGrassHeld.pInterior
+        || abs(tes->GetCurrentGridX() - s_kGrassHeld.iGridX) > 1 || abs(tes->GetCurrentGridY() - s_kGrassHeld.iGridY) > 1)
+        return;
+    TESTerrainLODManager::UpdateGrass(s_kGrassHeld.kPos, s_kGrassHeld.kDir, s_kGrassHeld.fAngle);
+    TESTerrainLODManager::UpdateLODTerrain(s_kGrassHeld.kLocation, false);
+}
+#endif
 
 // FUNCTION PC1.2.1 0x0065DE30 XB1.2.1 0x82425758 PC1.2 0x0065D8E0 PC1.1 0x0064AEF0 PC1.0 0x0064B180 XB1.0 ?.
 template class NiTArray<TESRegion * >;

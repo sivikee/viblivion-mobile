@@ -1804,16 +1804,58 @@ void TESWorldSpace::RemoveFromPersistentRefData(TESObjectREFR* apRef)
     if (apRef && !apRef->GetTemporary())
     {
         TESWorldSpace::PersistentDataCritSection.Enter("na");
+#ifdef VIBLIVION
+        // A reference whose base form belongs to a mod that is no longer loaded reads as mobile here, even when it
+        // was filed as fixed while that base form still existed, so the fixed map is searched too. The removal
+        // that needs the search happens while the reference is still alive, as its previous cell hands it over:
+        // a save load takes it out of the save parent it no longer shares, and an add takes it out of the cell it
+        // came from before re-parenting it. The worldspace owns its map in both cases, and an entry left behind
+        // hands the next cell that reads that grid a deleted pointer. Data teardown is the case this call does
+        // not cover: that path skips it, and ClearPersistentRefData drops the whole map with the worldspace.
+        // Searching costs nothing when the map does not hold the reference, which is the case for a reference that
+        // was only ever mobile.
+        bool bFixed = TESWorldSpace::IsFixedRef(apRef);
+        bool bSearchFixedMap = bFixed || !apRef->GetObjectReference();
+        if (!bFixed)
+#else
         if (!TESWorldSpace::IsFixedRef(apRef))
+#endif
         {
             MobilePersistentRefList.Remove(apRef);
         }
+#ifdef VIBLIVION
+        if (bSearchFixedMap)
+#else
         else
+#endif
         {
             UInt32 key = TESWorldSpace::GetKeyForWorldCoord(apRef->GetLocationOnReference());
             BSSimpleList<TESObjectREFR*>* preflist = 0;
             FixedPersistentRefMap.GetAt(key, preflist);
             BSSimpleList<TESObjectREFR*>* list = preflist;
+#ifdef VIBLIVION
+            // The map is keyed by the cell the reference was in when it was added. Script moves (MoveTo,
+            // PositionCell, PositionWorld) set the new position before they take the reference out of its old
+            // world, so the key computed here can be the new cell's. The old entry then stayed behind, and the old
+            // cell claimed the reference again whenever it loaded: a reference parented in one worldspace but owned
+            // by another one's persistent cell. Fall back to finding the entry wherever it is.
+            if (!list || !list->IsInList(apRef))
+            {
+                void* it = FixedPersistentRefMap.GetFirstPos();
+                while (it)
+                {
+                    UInt32 uiKey = 0;
+                    BSSimpleList<TESObjectREFR*>* pkList = 0;
+                    FixedPersistentRefMap.GetNext(it, uiKey, pkList);
+                    if (pkList && pkList->IsInList(apRef))
+                    {
+                        key = uiKey;
+                        list = pkList;
+                        break;
+                    }
+                }
+            }
+#endif
             if (list)
             {
                 list->Remove(apRef);
@@ -1850,6 +1892,17 @@ bool TESWorldSpace::IsFixedRef(TESObjectREFR* apRef)
     bool result = false;
     if (apRef)
     {
+#ifdef VIBLIVION
+        // The base form of a reference comes from the mod that declares it. When that mod is missing, or is not
+        // one of the files that were loaded, there is no form to read a type from: answer that it is not a fixed
+        // reference, instead of faulting here. TESObjectCELL::AddReference refuses a reference with no base form,
+        // so this only reports the state for one never filed, and the fixed-map search in
+        // TESWorldSpace::RemoveFromPersistentRefData is what takes out a reference filed before the form was lost.
+        // TESObjectREFR::Load named the reference when it lost the base form, and by the time a removal comes
+        // through here the reference is on its way out, so repeating that would only bury the report.
+        if (!apRef->GetObjectReference())
+            return false;
+#endif
         switch (apRef->GetObjectReference()->GetFormType())
         {
         case SOUN_ID:

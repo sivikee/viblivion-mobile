@@ -1,12 +1,12 @@
 build/x64/
 __pycache__/
 build/switch/
-build/nvk-switch/
-build/mesa-switch/
-build/glslang-switch/
+build/uam-switch/
+build/dksh.pack
 build/openal-switch
 build/ffmpeg-switch/
 dist/
 build/linux/
+build/linux-dev/
 build/linux-deps/
 build/macos-deps/

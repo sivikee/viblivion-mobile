@@ -4,10 +4,11 @@
 # Oblivion's default grid. iSize follows the dock state and Switch:iRenderScale unless Switch:bAutoResolution=0.
 General:bUseMyGamesDirectory=0
 Switch:bAutoResolution=1
-Switch:iPresetVersion=8
+Switch:iPresetVersion=9
 Switch:iRenderScale=100
 Switch:iHandheldGpuMHz=460
 Display:iSceneScale=75
+Display:bFSR=1
 Display:bFull Screen=1
 Display:iSize W=1280
 Display:iSize H=720
@@ -47,7 +48,7 @@ Grass:fGrassEndDistance=1400.0000
 Grass:fGrassStartFadeDistance=900.0000
 Grass:iMinGrassSize=140
 Audio:iSoundCacheKB=8192
-# Vulkan RHI memory caps (toolchain/tools/presets/handheld.txt, doubled for 4 GB)
+# RHI memory caps (toolchain/tools/presets/handheld.txt, doubled for 4 GB)
 Display:iRHIUploadRingMB=4
 Display:iRHIStagingMB=16
 Display:iRHIHeapBlockMB=32

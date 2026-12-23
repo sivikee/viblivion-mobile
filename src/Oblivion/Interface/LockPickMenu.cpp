@@ -100,6 +100,9 @@ void LockPickMenu::Close()
                 {
                     menu->Lock.Tumblers[i].psoundHand->Release();
                     delete menu->Lock.Tumblers[i].psoundHand;
+#ifdef VIBLIVION  // DoIdle keeps polling the handles while the menu fades out
+                    menu->Lock.Tumblers[i].psoundHand = 0;
+#endif
                 }
             }
             tile->Set(0x1772, 2.0f);
@@ -252,8 +255,8 @@ bool LockPickMenu::DoGamepad(Interface::enumGamepadButtons aiButton, float afVal
         }
         else if (aiButton == Interface::eButtonA)
         {
-#ifdef VIBLIVION_SDL  // the PC menu acts on mouse presses: A is the pick's (id 5)
-            DoDownClick(5, 0);
+#ifdef VIBLIVION_SDL  // the PC menu acts on mouse presses: A sets the pin under the pick, X auto-attempts
+            DoDownClick(ePick, 0);
 #else
             DoClick(0, 0);
 #endif

@@ -286,7 +286,7 @@ bool VulkanDevice::StagingAlloc(VkDeviceSize uiSize, StagingSlice& kOut)
                 uiPick = m_uiStagingCur;
             else
             {
-                // Only here does the GPU's progress matter: on NVK for Horizon a timeline read is a service call.
+                // Only here does the GPU's progress matter: a timeline read can be a driver call.
                 uint64_t uiGfxDone = GfxCompleted(), uiXferDone = XferCompleted();
                 // The current block is full: the next free one in order, else a new one under the cap.
                 for (uint32_t i = 1; i <= n && uiPick == ~0u; i++)
@@ -1210,12 +1210,23 @@ HRESULT VulkanDevice::UpdateTexture(BaseTexture* pSrc, BaseTexture* pDst)
     return D3D_OK;
 }
 
-HRESULT VulkanDevice::UpdateSurface(Surface* pSrc, const RECT*, Surface* pDst, const POINT*)
+HRESULT VulkanDevice::UpdateSurface(Surface* pSrc, const RECT* pSrcRect, Surface* pDst, const POINT* pDstPoint)
 {
     VkSurfaceObj* s = static_cast<VkSurfaceObj*>(pSrc);
     VkSurfaceObj* d = static_cast<VkSurfaceObj*>(pDst);
     if (!s || !d)
         return D3DERR_INVALIDCALL;
+    // Whole surfaces of one size and format only: the upload takes the source's full pitch and rows.
+    const bool bWholeSrc = !pSrcRect || (pSrcRect->left == 0 && pSrcRect->top == 0 &&
+                                         pSrcRect->right == (LONG)s->Width() && pSrcRect->bottom == (LONG)s->Height());
+    if (!bWholeSrc || (pDstPoint && (pDstPoint->x || pDstPoint->y)) || s->Width() != d->Width() ||
+        s->Height() != d->Height() || s->m_pStorage->d3dFormat != d->m_pStorage->d3dFormat)
+    {
+        static std::atomic<bool> s_aLogged{false};
+        if (!s_aLogged.exchange(true))
+            Log("Vulkan: UpdateSurface of part of a surface or between sizes or formats refused");
+        return D3DERR_INVALIDCALL;
+    }
     uint8_t* pData = s->m_pStorage->cpu[s->m_uiSub];
     if (pData && d->m_pStorage->hasImage)
         UploadSub(*d->m_pStorage, d->m_uiSub, pData, s->m_pStorage->SubPitch(s->Level()));
@@ -1476,7 +1487,7 @@ HRESULT VulkanDevice::W_ColorFill(Surface* pSurface, const RECT* pRect, D3DCOLOR
 HRESULT VulkanDevice::GetImageInfoFromFileInMemory(const void* pSrcData, UINT SrcDataSize, ImageInfo* pInfo)
 {
     DDSInfo k;
-    if (!pInfo || !ParseDDS(pSrcData, SrcDataSize, k))
+    if (!pInfo || !vk::ParseDDS(pSrcData, SrcDataSize, k))
         return D3DERR_INVALIDCALL;
     pInfo->Width = k.width;
     pInfo->Height = k.height;
@@ -1488,11 +1499,435 @@ HRESULT VulkanDevice::GetImageInfoFromFileInMemory(const void* pSrcData, UINT Sr
     return D3D_OK;
 }
 
+// ---- 1-mip DDS mipmap generation (D3DXCreateTextureFromFileInMemory MipLevels=D3DX_DEFAULT parity) ----------------
+
+static inline uint8_t Expand5(uint32_t v) { return (uint8_t)((v << 3) | (v >> 2)); }
+
+static inline uint8_t Expand6(uint32_t v) { return (uint8_t)((v << 2) | (v >> 4)); }
+
+static inline uint16_t PackBGR565(const int bgr[3])
+{
+    const uint32_t b = (uint32_t)(bgr[0] * 31 + 127) / 255u;
+    const uint32_t g = (uint32_t)(bgr[1] * 63 + 127) / 255u;
+    const uint32_t r = (uint32_t)(bgr[2] * 31 + 127) / 255u;
+    return (uint16_t)(b | (g << 5) | (r << 11));
+}
+
+static void DecodeBCColorBlock(const uint8_t* pBlk, bool bForce4Color, uint8_t aOut[16][4])
+{
+    const uint16_t c0 = (uint16_t)(pBlk[0] | (pBlk[1] << 8));
+    const uint16_t c1 = (uint16_t)(pBlk[2] | (pBlk[3] << 8));
+    const uint32_t uiBits =
+        (uint32_t)pBlk[4] | ((uint32_t)pBlk[5] << 8) | ((uint32_t)pBlk[6] << 16) | ((uint32_t)pBlk[7] << 24);
+    uint8_t col[4][4];
+    col[0][0] = Expand5(c0 & 0x1Fu);
+    col[0][1] = Expand6((c0 >> 5) & 0x3Fu);
+    col[0][2] = Expand5((c0 >> 11) & 0x1Fu);
+    col[0][3] = 255;
+    col[1][0] = Expand5(c1 & 0x1Fu);
+    col[1][1] = Expand6((c1 >> 5) & 0x3Fu);
+    col[1][2] = Expand5((c1 >> 11) & 0x1Fu);
+    col[1][3] = 255;
+    if (bForce4Color || c0 > c1)
+    {
+        for (int ch = 0; ch < 3; ch++)
+        {
+            col[2][ch] = (uint8_t)((2u * col[0][ch] + col[1][ch] + 1u) / 3u);
+            col[3][ch] = (uint8_t)((col[0][ch] + 2u * col[1][ch] + 1u) / 3u);
+        }
+        col[2][3] = col[3][3] = 255;
+    }
+    else
+    {
+        for (int ch = 0; ch < 3; ch++)
+            col[2][ch] = (uint8_t)((col[0][ch] + col[1][ch]) >> 1);
+        col[2][3] = 255;
+        col[3][0] = col[3][1] = col[3][2] = col[3][3] = 0;
+    }
+    for (int i = 0; i < 16; i++)
+        memcpy(aOut[i], col[(uiBits >> (i * 2)) & 3u], 4);
+}
+
+static bool DecodeBCToBGRA8(D3DFORMAT eFmt, const uint8_t* pSrc, uint32_t uiW, uint32_t uiH, std::vector<uint8_t>& kDst)
+{
+    const bool bBC1 = (eFmt == D3DFMT_DXT1);
+    const bool bBC2 = (eFmt == D3DFMT_DXT2 || eFmt == D3DFMT_DXT3);
+    const bool bBC3 = (eFmt == D3DFMT_DXT4 || eFmt == D3DFMT_DXT5);
+    if (!bBC1 && !bBC2 && !bBC3)
+        return false;
+    const uint32_t uiBW = (uiW + 3u) / 4u;
+    const uint32_t uiBH = (uiH + 3u) / 4u;
+    const uint32_t uiBlkBytes = bBC1 ? 8u : 16u;
+    kDst.resize((size_t)uiW * uiH * 4u);
+    for (uint32_t by = 0; by < uiBH; by++)
+    {
+        for (uint32_t bx = 0; bx < uiBW; bx++)
+        {
+            const uint8_t* pBlk = pSrc + ((size_t)by * uiBW + bx) * uiBlkBytes;
+            uint8_t aPix[16][4];
+            if (bBC1)
+            {
+                DecodeBCColorBlock(pBlk, false, aPix);
+            }
+            else if (bBC2)
+            {
+                DecodeBCColorBlock(pBlk + 8, true, aPix);
+                for (int i = 0; i < 16; i++)
+                {
+                    uint8_t n = (pBlk[i >> 1] >> ((i & 1) * 4)) & 0xFu;
+                    aPix[i][3] = (uint8_t)((n << 4) | n);
+                }
+            }
+            else
+            {
+                DecodeBCColorBlock(pBlk + 8, true, aPix);
+                uint8_t aPal[8];
+                aPal[0] = pBlk[0];
+                aPal[1] = pBlk[1];
+                if (aPal[0] > aPal[1])
+                {
+                    for (int k = 1; k <= 6; k++)
+                        aPal[k + 1] = (uint8_t)(((7 - k) * aPal[0] + k * aPal[1] + 3) / 7);
+                }
+                else
+                {
+                    for (int k = 1; k <= 4; k++)
+                        aPal[k + 1] = (uint8_t)(((5 - k) * aPal[0] + k * aPal[1] + 2) / 5);
+                    aPal[6] = 0;
+                    aPal[7] = 255;
+                }
+                uint64_t uiIdx = 0;
+                for (int b = 0; b < 6; b++)
+                    uiIdx |= (uint64_t)pBlk[2 + b] << (b * 8);
+                for (int i = 0; i < 16; i++)
+                    aPix[i][3] = aPal[(uiIdx >> (i * 3)) & 7u];
+            }
+            for (uint32_t py = 0; py < 4u && by * 4u + py < uiH; py++)
+            {
+                uint8_t* pRow = kDst.data() + (((size_t)by * 4u + py) * uiW + (size_t)bx * 4u) * 4u;
+                const uint32_t uiCopy = std::min(4u, uiW - bx * 4u);
+                memcpy(pRow, aPix[(size_t)py * 4u], (size_t)uiCopy * 4u);
+            }
+        }
+    }
+    return true;
+}
+
+static void EncodeBGRA8ToBC(D3DFORMAT eFmt, const uint8_t* pBGRA, uint32_t uiW, uint32_t uiH, uint8_t* pDst)
+{
+    static const uint32_t kAlphaIndex[8] = {0, 2, 3, 4, 5, 6, 7, 1};
+    const bool bBC1 = (eFmt == D3DFMT_DXT1);
+    const bool bBC2 = (eFmt == D3DFMT_DXT2 || eFmt == D3DFMT_DXT3);
+    const uint32_t uiBlkBytes = bBC1 ? 8u : 16u;
+    const uint32_t uiBW = (uiW + 3u) / 4u;
+    const uint32_t uiBH = (uiH + 3u) / 4u;
+    for (uint32_t by = 0; by < uiBH; by++)
+    {
+        for (uint32_t bx = 0; bx < uiBW; bx++, pDst += uiBlkBytes)
+        {
+            uint8_t px[16][4];
+            for (uint32_t i = 0; i < 16u; i++)
+            {
+                const uint32_t x = std::min(bx * 4u + (i & 3u), uiW - 1u);
+                const uint32_t y = std::min(by * 4u + (i >> 2), uiH - 1u);
+                memcpy(px[i], pBGRA + ((size_t)y * uiW + x) * 4u, 4);
+            }
+
+            uint8_t* pCol = bBC1 ? pDst : pDst + 8;
+            if (bBC2)
+            {
+                for (size_t i = 0; i < 8u; i++)
+                {
+                    const uint32_t a0 = ((uint32_t)px[2u * i][3] * 15u + 127u) / 255u;
+                    const uint32_t a1 = ((uint32_t)px[2u * i + 1u][3] * 15u + 127u) / 255u;
+                    pDst[i] = (uint8_t)(a0 | (a1 << 4));
+                }
+            }
+            else if (!bBC1)
+            {
+                int loA = 255, hiA = 0;
+                for (int i = 0; i < 16; i++)
+                {
+                    loA = std::min(loA, (int)px[i][3]);
+                    hiA = std::max(hiA, (int)px[i][3]);
+                }
+                pDst[0] = (uint8_t)hiA;
+                pDst[1] = (uint8_t)loA;
+                uint64_t uiAlphaBits = 0;
+                if (hiA > loA)
+                {
+                    const int span = hiA - loA;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        const uint32_t step = (uint32_t)(((hiA - (int)px[i][3]) * 7 + (span >> 1)) / span);
+                        uiAlphaBits |= (uint64_t)kAlphaIndex[step] << (3 * i);
+                    }
+                }
+                for (int i = 0; i < 6; i++)
+                    pDst[2 + i] = (uint8_t)(uiAlphaBits >> (8 * i));
+            }
+
+            int nOpaque = 0;
+            bool bBC1Trans = false;
+            int lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0}, sum[3] = {0, 0, 0};
+            for (int i = 0; i < 16; i++)
+            {
+                if (bBC1 && px[i][3] < 128)
+                {
+                    bBC1Trans = true;
+                    continue;
+                }
+                nOpaque++;
+                for (int ch = 0; ch < 3; ch++)
+                {
+                    const int v = px[i][ch];
+                    lo[ch] = std::min(lo[ch], v);
+                    hi[ch] = std::max(hi[ch], v);
+                    sum[ch] += v;
+                }
+            }
+
+            if (bBC1Trans && nOpaque == 0)
+            {
+                memset(pCol, 0, 4);
+                memset(pCol + 4, 0xFF, 4);
+                continue;
+            }
+
+            int axis = 0;
+            if (hi[1] - lo[1] >= hi[0] - lo[0] && hi[1] - lo[1] >= hi[2] - lo[2])
+                axis = 1;
+            else if (hi[2] - lo[2] > hi[0] - lo[0])
+                axis = 2;
+            int end0[3], end1[3];
+            for (int ch = 0; ch < 3; ch++)
+            {
+                int cov = 0;
+                for (int i = 0; i < 16; i++)
+                {
+                    if (bBC1 && px[i][3] < 128)
+                        continue;
+                    cov += ((int)px[i][ch] * nOpaque - sum[ch]) * ((int)px[i][axis] * nOpaque - sum[axis]);
+                }
+                end0[ch] = (cov >= 0) ? hi[ch] : lo[ch];
+                end1[ch] = (cov >= 0) ? lo[ch] : hi[ch];
+            }
+
+            uint16_t c0 = PackBGR565(end0);
+            uint16_t c1 = PackBGR565(end1);
+            uint32_t uiIndices = 0;
+            if (bBC1Trans)
+            {
+                if (c0 > c1)
+                    std::swap(c0, c1);
+                uint8_t pal[3][3];
+                pal[0][0] = Expand5(c0 & 0x1Fu);
+                pal[0][1] = Expand6((c0 >> 5) & 0x3Fu);
+                pal[0][2] = Expand5((c0 >> 11) & 0x1Fu);
+                pal[1][0] = Expand5(c1 & 0x1Fu);
+                pal[1][1] = Expand6((c1 >> 5) & 0x3Fu);
+                pal[1][2] = Expand5((c1 >> 11) & 0x1Fu);
+                for (int ch = 0; ch < 3; ch++)
+                    pal[2][ch] = (uint8_t)((pal[0][ch] + pal[1][ch]) >> 1);
+                for (int i = 0; i < 16; i++)
+                {
+                    uint32_t best = 3u;
+                    if (px[i][3] >= 128)
+                    {
+                        best = 0u;
+                        int bestDist = 0x7FFFFFFF;
+                        for (uint32_t j = 0; j < 3u; j++)
+                        {
+                            const int db = (int)px[i][0] - pal[j][0];
+                            const int dg = (int)px[i][1] - pal[j][1];
+                            const int dr = (int)px[i][2] - pal[j][2];
+                            const int d = db * db + dg * dg + dr * dr;
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                best = j;
+                            }
+                        }
+                    }
+                    uiIndices |= best << (2 * i);
+                }
+            }
+            else
+            {
+                if (c0 < c1)
+                    std::swap(c0, c1);
+                if (c0 != c1)
+                {
+                    uint8_t pal[4][3];
+                    pal[0][0] = Expand5(c0 & 0x1Fu);
+                    pal[0][1] = Expand6((c0 >> 5) & 0x3Fu);
+                    pal[0][2] = Expand5((c0 >> 11) & 0x1Fu);
+                    pal[1][0] = Expand5(c1 & 0x1Fu);
+                    pal[1][1] = Expand6((c1 >> 5) & 0x3Fu);
+                    pal[1][2] = Expand5((c1 >> 11) & 0x1Fu);
+                    for (int ch = 0; ch < 3; ch++)
+                    {
+                        pal[2][ch] = (uint8_t)((2u * pal[0][ch] + pal[1][ch] + 1u) / 3u);
+                        pal[3][ch] = (uint8_t)((pal[0][ch] + 2u * pal[1][ch] + 1u) / 3u);
+                    }
+                    for (int i = 0; i < 16; i++)
+                    {
+                        uint32_t best = 0u;
+                        int bestDist = 0x7FFFFFFF;
+                        for (uint32_t j = 0; j < 4u; j++)
+                        {
+                            const int db = (int)px[i][0] - pal[j][0];
+                            const int dg = (int)px[i][1] - pal[j][1];
+                            const int dr = (int)px[i][2] - pal[j][2];
+                            const int d = db * db + dg * dg + dr * dr;
+                            if (d < bestDist)
+                            {
+                                bestDist = d;
+                                best = j;
+                            }
+                        }
+                        uiIndices |= best << (2 * i);
+                    }
+                }
+            }
+            pCol[0] = (uint8_t)(c0 & 0xFFu);
+            pCol[1] = (uint8_t)(c0 >> 8);
+            pCol[2] = (uint8_t)(c1 & 0xFFu);
+            pCol[3] = (uint8_t)(c1 >> 8);
+            pCol[4] = (uint8_t)(uiIndices & 0xFFu);
+            pCol[5] = (uint8_t)((uiIndices >> 8) & 0xFFu);
+            pCol[6] = (uint8_t)((uiIndices >> 16) & 0xFFu);
+            pCol[7] = (uint8_t)((uiIndices >> 24) & 0xFFu);
+        }
+    }
+}
+
+static bool BoxFilter2x2(D3DFORMAT eFmt, const uint8_t* pSrc, uint32_t uiSW, uint32_t uiSH, std::vector<uint8_t>& kDst)
+{
+    const uint32_t uiDW = std::max(1u, uiSW >> 1);
+    const uint32_t uiDH = std::max(1u, uiSH >> 1);
+    uint32_t uiCh = 0;
+    switch (eFmt)
+    {
+        case D3DFMT_A8R8G8B8:
+        case D3DFMT_X8R8G8B8:
+        case D3DFMT_A8B8G8R8:
+        case D3DFMT_X8B8G8R8: uiCh = 4; break;
+        case D3DFMT_R8G8B8: uiCh = 3; break;
+        case D3DFMT_A8L8: uiCh = 2; break;
+        case D3DFMT_L8:
+        case D3DFMT_A8: uiCh = 1; break;
+        default: break;
+    }
+    if (uiCh)
+    {
+        kDst.resize((size_t)uiDW * uiDH * uiCh);
+        for (uint32_t y = 0; y < uiDH; y++)
+        {
+            const uint32_t sy0 = std::min(y * 2u, uiSH - 1u);
+            const uint32_t sy1 = std::min(y * 2u + 1u, uiSH - 1u);
+            const uint8_t* pR0 = pSrc + (size_t)sy0 * uiSW * uiCh;
+            const uint8_t* pR1 = pSrc + (size_t)sy1 * uiSW * uiCh;
+            uint8_t* pOut = kDst.data() + (size_t)y * uiDW * uiCh;
+            for (uint32_t x = 0; x < uiDW; x++)
+            {
+                const size_t sx0 = (size_t)std::min(x * 2u, uiSW - 1u) * uiCh;
+                const size_t sx1 = (size_t)std::min(x * 2u + 1u, uiSW - 1u) * uiCh;
+                for (uint32_t c = 0; c < uiCh; c++)
+                {
+                    uint32_t v = (uint32_t)pR0[sx0 + c] + pR0[sx1 + c] + pR1[sx0 + c] + pR1[sx1 + c];
+                    pOut[(size_t)x * uiCh + c] = (uint8_t)((v + 2u) >> 2);
+                }
+            }
+        }
+        return true;
+    }
+    if (eFmt == D3DFMT_R5G6B5 || eFmt == D3DFMT_A1R5G5B5 || eFmt == D3DFMT_X1R5G5B5 || eFmt == D3DFMT_A4R4G4B4 ||
+        eFmt == D3DFMT_X4R4G4B4)
+    {
+        kDst.resize((size_t)uiDW * uiDH * 2u);
+        auto Read16 = [](const uint8_t* p) -> uint16_t { return (uint16_t)(p[0] | (p[1] << 8)); };
+        auto Avg4 = [](const uint16_t v[4], uint32_t uiShift, uint32_t uiMask) -> uint32_t {
+            uint32_t uiSum = ((v[0] >> uiShift) & uiMask) + ((v[1] >> uiShift) & uiMask) +
+                             ((v[2] >> uiShift) & uiMask) + ((v[3] >> uiShift) & uiMask);
+            return (uiSum + 2u) >> 2;
+        };
+        for (uint32_t y = 0; y < uiDH; y++)
+        {
+            const uint32_t sy0 = std::min(y * 2u, uiSH - 1u);
+            const uint32_t sy1 = std::min(y * 2u + 1u, uiSH - 1u);
+            const uint8_t* pR0 = pSrc + (size_t)sy0 * uiSW * 2u;
+            const uint8_t* pR1 = pSrc + (size_t)sy1 * uiSW * 2u;
+            uint8_t* pOut = kDst.data() + (size_t)y * uiDW * 2u;
+            for (uint32_t x = 0; x < uiDW; x++)
+            {
+                const size_t sx0 = (size_t)std::min(x * 2u, uiSW - 1u) * 2u;
+                const size_t sx1 = (size_t)std::min(x * 2u + 1u, uiSW - 1u) * 2u;
+                const uint16_t v[4] = {Read16(pR0 + sx0), Read16(pR0 + sx1), Read16(pR1 + sx0), Read16(pR1 + sx1)};
+                uint16_t r = 0;
+                if (eFmt == D3DFMT_R5G6B5)
+                {
+                    uint32_t c0 = Avg4(v, 0, 0x1Fu);
+                    uint32_t c1 = Avg4(v, 5, 0x3Fu);
+                    uint32_t c2 = Avg4(v, 11, 0x1Fu);
+                    r = (uint16_t)(c0 | (c1 << 5) | (c2 << 11));
+                }
+                else if (eFmt == D3DFMT_A1R5G5B5 || eFmt == D3DFMT_X1R5G5B5)
+                {
+                    uint32_t c0 = Avg4(v, 0, 0x1Fu);
+                    uint32_t c1 = Avg4(v, 5, 0x1Fu);
+                    uint32_t c2 = Avg4(v, 10, 0x1Fu);
+                    uint32_t c3 = (((v[0] >> 15) + (v[1] >> 15) + (v[2] >> 15) + (v[3] >> 15)) >= 2u) ? 1u : 0u;
+                    r = (uint16_t)(c0 | (c1 << 5) | (c2 << 10) | (c3 << 15));
+                }
+                else
+                {
+                    uint32_t c0 = Avg4(v, 0, 0xFu);
+                    uint32_t c1 = Avg4(v, 4, 0xFu);
+                    uint32_t c2 = Avg4(v, 8, 0xFu);
+                    uint32_t c3 = Avg4(v, 12, 0xFu);
+                    r = (uint16_t)(c0 | (c1 << 4) | (c2 << 8) | (c3 << 12));
+                }
+                pOut[(size_t)x * 2u] = (uint8_t)(r & 0xFFu);
+                pOut[(size_t)x * 2u + 1u] = (uint8_t)(r >> 8);
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static bool CanGenMipsFormat(D3DFORMAT eFmt)
+{
+    switch (eFmt)
+    {
+        case D3DFMT_DXT1:
+        case D3DFMT_DXT2:
+        case D3DFMT_DXT3:
+        case D3DFMT_DXT4:
+        case D3DFMT_DXT5:
+        case D3DFMT_A8R8G8B8:
+        case D3DFMT_X8R8G8B8:
+        case D3DFMT_A8B8G8R8:
+        case D3DFMT_X8B8G8R8:
+        case D3DFMT_R8G8B8:
+        case D3DFMT_R5G6B5:
+        case D3DFMT_A1R5G5B5:
+        case D3DFMT_X1R5G5B5:
+        case D3DFMT_A4R4G4B4:
+        case D3DFMT_X4R4G4B4:
+        case D3DFMT_L8:
+        case D3DFMT_A8:
+        case D3DFMT_A8L8: return true;
+        default: return false;
+    }
+}
+
 HRESULT VulkanDevice::CreateTextureFromDDS(const void* pData, UINT uiSize, D3DRESOURCETYPE eWant, BaseTexture** ppOut)
 {
     *ppOut = 0;
     DDSInfo k;
-    if (!ParseDDS(pData, uiSize, k) || k.type != eWant)
+    if (!vk::ParseDDS(pData, uiSize, k) || k.type != eWant)
         return D3DERR_INVALIDCALL;
     TexStorage* s = 0;
     BaseTexture* pTex = 0;
@@ -1515,8 +1950,78 @@ HRESULT VulkanDevice::CreateTextureFromDDS(const void* pData, UINT uiSize, D3DRE
         pTex = p;
     }
     s->owner = pTex;
-    HRESULT hr = CreateTexStorage(*s, eWant, k.width, k.height, k.depth, k.levels, eWant == D3DRTYPE_CUBETEXTURE ? 6 : 1,
-                                  0, k.format, D3DPOOL_MANAGED);
+
+    const uint32_t uiFaces = eWant == D3DRTYPE_CUBETEXTURE ? 6u : 1u;
+    const FormatInfo& kSrcFmt = GetFormatInfo(k.format);
+    const size_t uiSrcMip0 = (size_t)FormatPitch(kSrcFmt, k.width) * FormatRows(kSrcFmt, k.height);
+    // D3DXCreateTextureFromFileInMemory uses MipLevels=D3DX_DEFAULT (0), generating a full mip chain when the
+    // DDS carries only 1 level. Oblivion's BSShaderPPLightingProperty / BSShaderManager reject textures with
+    // GetLevels() <= 1 and null out the diffuse/normal/glow slot (rendering modded eyes/objects pitch black).
+    const bool bGenMips = (eWant == D3DRTYPE_TEXTURE || eWant == D3DRTYPE_CUBETEXTURE) && k.levels == 1 &&
+                          std::max(k.width, k.height) > 1 && CanGenMipsFormat(k.format) &&
+                          k.dataSize >= (size_t)uiFaces * uiSrcMip0;
+    if (bGenMips)
+    {
+        HRESULT hr = CreateTexStorage(*s, eWant, k.width, k.height, k.depth, 0, uiFaces, 0, k.format, D3DPOOL_MANAGED);
+        if (FAILED(hr))
+        {
+            pTex->Release();
+            return hr;
+        }
+        size_t uiFaceTail = 0;
+        for (uint32_t l = 1; l < s->levels; l++)
+            uiFaceTail += s->SubSize(l);
+        std::vector<uint8_t> kTail(uiFaceTail * uiFaces);
+        size_t uiTailOff = 0;
+        std::vector<UploadPart> kParts;
+        kParts.reserve((size_t)uiFaces * s->levels);
+        if (kSrcFmt.blockDim > 1)
+        {
+            // Keep the BC1/BC2/BC3 format (as D3DX did): upload mip 0 straight from the DDS and encode mips 1..N-1.
+            std::vector<uint8_t> kCurBGRA, kNextBGRA;
+            for (uint32_t f = 0; f < uiFaces; f++)
+            {
+                const uint8_t* pMip0 = k.data + (size_t)f * uiSrcMip0;
+                kParts.push_back({f * s->levels, pMip0, s->SubPitch(0)});
+                DecodeBCToBGRA8(k.format, pMip0, k.width, k.height, kCurBGRA);
+                for (uint32_t l = 1; l < s->levels; l++)
+                {
+                    BoxFilter2x2(D3DFMT_A8R8G8B8, kCurBGRA.data(), s->LevelWidth(l - 1), s->LevelHeight(l - 1),
+                                 kNextBGRA);
+                    kCurBGRA.swap(kNextBGRA);
+                    uint8_t* pOut = kTail.data() + uiTailOff;
+                    uiTailOff += s->SubSize(l);
+                    EncodeBGRA8ToBC(k.format, kCurBGRA.data(), s->LevelWidth(l), s->LevelHeight(l), pOut);
+                    kParts.push_back({f * s->levels + l, pOut, s->SubPitch(l)});
+                }
+            }
+        }
+        else
+        {
+            std::vector<uint8_t> kFiltered;
+            for (uint32_t f = 0; f < uiFaces; f++)
+            {
+                const uint8_t* pPrev = k.data + (size_t)f * uiSrcMip0;
+                kParts.push_back({f * s->levels, pPrev, s->SubPitch(0)});
+                for (uint32_t l = 1; l < s->levels; l++)
+                {
+                    BoxFilter2x2(k.format, pPrev, s->LevelWidth(l - 1), s->LevelHeight(l - 1), kFiltered);
+                    uint8_t* pOut = kTail.data() + uiTailOff;
+                    const size_t uiBytes = s->SubSize(l);
+                    uiTailOff += uiBytes;
+                    memcpy(pOut, kFiltered.data(), uiBytes);
+                    pPrev = pOut;
+                    kParts.push_back({f * s->levels + l, pOut, s->SubPitch(l)});
+                }
+            }
+        }
+        UploadSubs(*s, kParts.data(), (uint32_t)kParts.size());
+        *ppOut = pTex;
+        return D3D_OK;
+    }
+
+    HRESULT hr =
+        CreateTexStorage(*s, eWant, k.width, k.height, k.depth, k.levels, uiFaces, 0, k.format, D3DPOOL_MANAGED);
     if (FAILED(hr))
     {
         pTex->Release();
@@ -2091,6 +2596,202 @@ HRESULT VulkanDevice::SetFVF(DWORD FVF)
 
 // ---- shaders ------------------------------------------------------------------------------------------------------
 
+// The vertex shader without user clip planes: with D3DRS_CLIPPLANEENABLE 0 every distance is 1.0 and clips nothing,
+// so leaving gl_ClipDistance out draws the same while saving six dot products, six outputs and the clip test.
+static bool StripClip(std::string& s)
+{
+    size_t uiFn = s.find("void d3d_clip(vec4 pos) {");
+    size_t uiEnd = uiFn == std::string::npos ? uiFn : s.find("\n}\n", uiFn);
+    size_t uiDecl = s.find("out float gl_ClipDistance[6];\n");
+    size_t uiCall = s.rfind("    d3d_clip(gl_Position);\n");
+    if (uiEnd == std::string::npos || uiDecl == std::string::npos || uiCall == std::string::npos)
+        return false;
+    s.erase(uiCall, strlen("    d3d_clip(gl_Position);\n"));
+    if (s.find("d3d_clip(gl_Position)") != std::string::npos)
+        return false;  // more than one call: leave it alone
+    s.erase(uiFn, uiEnd + 3 - uiFn);
+    uiDecl = s.find("out float gl_ClipDistance[6];\n");
+    s.erase(uiDecl, strlen("out float gl_ClipDistance[6];\n"));
+    return s.find("gl_ClipDistance") == std::string::npos;
+}
+
+VkShaderModule VulkanDevice::NoClipOf(VkShaderModule h)
+{
+    std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+    auto it = m_kNoClipOf.find(h);
+    return it != m_kNoClipOf.end() ? it->second : VK_NULL_HANDLE;
+}
+
+static const char* OutName(uint32_t loc, char* ac)
+{
+    if (loc < 8)
+        sprintf(ac, "out_T%u", loc);
+    else if (loc < 10)
+        sprintf(ac, "out_C%u", loc - 8);
+    else
+        strcpy(ac, "out_Fog");
+    return ac;
+}
+
+// Locations 0-10 a pixel shader declares as inputs ("layout(location = N) [centroid ]in ...").
+static uint32_t PsInputs(const std::string& s)
+{
+    uint32_t uiMask = 0;
+    for (size_t p = 0; (p = s.find("layout(location = ", p)) != std::string::npos; p++)
+    {
+        size_t e = s.find('\n', p);
+        std::string kLine = s.substr(p, e == std::string::npos ? std::string::npos : e - p);
+        unsigned uiLoc;
+        if ((kLine.find(" in ") != std::string::npos) && sscanf(kLine.c_str(), "layout(location = %u)", &uiLoc) == 1 &&
+            uiLoc < 11)
+            uiMask |= 1u << uiLoc;
+    }
+    return uiMask;
+}
+
+// Removes the outputs in uiDrop (declaration and assignments). False if any other use is left.
+static bool StripOutputs(std::string& s, uint32_t uiDrop)
+{
+    for (uint32_t uiLoc = 0; uiLoc < 11; uiLoc++)
+    {
+        if (!(uiDrop & (1u << uiLoc)))
+            continue;
+        char acName[16], acDecl[48];
+        OutName(uiLoc, acName);
+        sprintf(acDecl, "layout(location = %u) out ", uiLoc);
+        size_t d = s.find(acDecl);
+        if (d == std::string::npos || (d && s[d - 1] != '\n'))
+            return false;
+        s.erase(d, s.find('\n', d) + 1 - d);
+        const std::string kAssign = std::string("\n    ") + acName;
+        for (size_t p; (p = s.find(kAssign)) != std::string::npos;)
+        {
+            char c = s[p + kAssign.size()];
+            if (c != ' ' && c != '.')
+                return false;
+            s.erase(p + 1, s.find('\n', p + 1) - p);
+        }
+        if (s.find(acName) != std::string::npos)
+            return false;
+    }
+    return true;
+}
+
+uint32_t VulkanDevice::PsInMaskOf(VkShaderModule hPS)
+{
+    std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+    auto it = m_kPsInMask.find(hPS);
+    return it != m_kPsInMask.end() ? it->second : 0xFFFF;
+}
+
+VkShaderModule VulkanDevice::TrimmedOf(VkShaderModule hNoClip, uint32_t uiPsMask)
+{
+    std::string kSrc;
+    uint32_t uiSerial = 0;
+    {
+        std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+        auto it = m_kTrimOf.find(std::make_pair(hNoClip, uiPsMask));
+        if (it != m_kTrimOf.end())
+            return it->second;
+        auto s = m_kNoClipSrc.find(hNoClip);
+        if (s == m_kNoClipSrc.end())
+            return hNoClip;
+        kSrc = s->second;
+        uiSerial = m_kNoClipSerial[hNoClip];
+    }
+    uint32_t uiDrop = 0;
+    for (uint32_t uiLoc = 0; uiLoc < 11; uiLoc++)
+    {
+        char acDecl[48];
+        sprintf(acDecl, "layout(location = %u) out ", uiLoc);
+        if (!(uiPsMask & (1u << uiLoc)) && kSrc.find(acDecl) != std::string::npos)
+            uiDrop |= 1u << uiLoc;
+    }
+    VkShaderModule hNew = hNoClip;
+    bool bCreated = false;  // not hNew != hNoClip: a recycled handle can equal it
+    std::vector<uint32_t> kSpirv;
+    std::string kLog;
+    if (uiDrop && StripOutputs(kSrc, uiDrop) && m_kCompiler.Compile(kSrc, false, "vs_trim", kSpirv, kLog))
+    {
+        VkShaderModuleCreateInfo kInfo = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        kInfo.codeSize = kSpirv.size() * 4;
+        kInfo.pCode = kSpirv.data();
+        bCreated = vkCreateShaderModule(m_hDevice, &kInfo, 0, &hNew) == VK_SUCCESS;
+        if (!bCreated)
+            hNew = hNoClip;
+    }
+    if (bCreated)
+        PrecompileShaderLibrary(hNew, false);  // unpublished, so nothing can destroy it; else the first draw builds it
+    std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+    auto s = m_kNoClipSerial.find(hNoClip);
+    if (s == m_kNoClipSerial.end() || s->second != uiSerial)
+    {
+        // the no-clip module died meanwhile (its handle may already be another's)
+        if (bCreated)
+        {
+            DropShaderLibrary(hNew);
+            vkDestroyShaderModule(m_hDevice, hNew, 0);
+        }
+        return hNoClip;
+    }
+    auto r = m_kTrimOf.emplace(std::make_pair(hNoClip, uiPsMask), hNew);
+    if (!r.second && bCreated)
+    {
+        DropShaderLibrary(hNew);
+        vkDestroyShaderModule(m_hDevice, hNew, 0);
+    }
+    return r.first->second;
+}
+
+VkShaderModule VulkanDevice::TrimmedOrQueue(VkShaderModule hNoClip, uint32_t uiPsMask)
+{
+    auto kKey = std::make_pair(hNoClip, uiPsMask);
+    {
+        std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+        auto it = m_kTrimOf.find(kKey);
+        if (it != m_kTrimOf.end())
+            return it->second;
+        if (!m_kNoClipSrc.count(hNoClip) || !m_kTrimPending.insert(kKey).second)
+            return hNoClip;
+    }
+    {
+        std::lock_guard<std::mutex> kLock(m_kShaderJobMutex);
+        if (m_bGPL && !m_bShaderJobsStop && !m_kShaderThreads.empty())
+        {
+            m_kTrimJobs.push_back(kKey);
+            m_kShaderJobCv.notify_one();
+            return hNoClip;
+        }
+    }
+    VkShaderModule h = TrimmedOf(hNoClip, uiPsMask);  // no workers
+    std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+    m_kTrimPending.erase(kKey);
+    return h;
+}
+
+void VulkanDevice::DropTrimmed(VkShaderModule hNoClip)
+{
+    std::vector<VkShaderModule> kDead;
+    {
+        std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+        m_kNoClipSrc.erase(hNoClip);
+        m_kNoClipSerial.erase(hNoClip);
+        auto it = m_kTrimOf.lower_bound(std::make_pair(hNoClip, 0u));
+        while (it != m_kTrimOf.end() && it->first.first == hNoClip)
+        {
+            if (it->second != hNoClip)
+                kDead.push_back(it->second);
+            it = m_kTrimOf.erase(it);
+        }
+    }
+    m_aTrimGen++;
+    for (VkShaderModule h : kDead)
+    {
+        PurgeModule(h);
+        vkDestroyShaderModule(m_hDevice, h, 0);
+    }
+}
+
 bool VulkanDevice::CompileModule(const std::string& glsl, bool bPixel, const char* pName, ShaderModule& kOut, bool bCount)
 {
     std::vector<uint32_t> kSpirv;
@@ -2137,6 +2838,31 @@ bool VulkanDevice::CompileModule(const std::string& glsl, bool bPixel, const cha
         return false;
     }
     kOut.hash = HashBytes(glsl.data(), glsl.size());
+    kOut.moduleNoClip = VK_NULL_HANDLE;
+    std::string kNoClip = glsl;
+    std::vector<uint32_t> kSpirvNoClip;
+    std::string kLogNoClip;
+    if (!bPixel && StripClip(kNoClip) && m_kCompiler.Compile(kNoClip, false, pName, kSpirvNoClip, kLogNoClip))
+    {
+        VkShaderModuleCreateInfo kInfo2 = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        kInfo2.codeSize = kSpirvNoClip.size() * 4;
+        kInfo2.pCode = kSpirvNoClip.data();
+        if (vkCreateShaderModule(m_hDevice, &kInfo2, 0, &kOut.moduleNoClip) != VK_SUCCESS)
+            kOut.moduleNoClip = VK_NULL_HANDLE;
+        std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+        if (kOut.moduleNoClip)
+        {
+            m_kNoClipOf[kOut.module] = kOut.moduleNoClip;
+            m_kNoClipSrc[kOut.moduleNoClip] = kNoClip;
+            m_kNoClipSerial[kOut.moduleNoClip] = ++m_uiNoClipSerial;
+        }
+    }
+    if (bPixel)
+    {
+        kOut.psInMask = (uint16_t)PsInputs(glsl);
+        std::lock_guard<std::mutex> kLock(m_kModuleMapMutex);
+        m_kPsInMask[kOut.module] = kOut.psInMask;
+    }
     return true;
 }
 
@@ -2159,6 +2885,7 @@ void VulkanDevice::BuildShader(ShaderModule& m, bool bCount)
     if (CompileModule(kGlsl, m.pixel, acName, m, bCount))
     {
         PrecompileShaderLibrary(m.module, m.pixel);
+        PrecompileShaderLibrary(m.moduleNoClip, false);  // what draws use with clip planes off
         RegisterModule(m, true);
     }
 }
@@ -2221,9 +2948,24 @@ void VulkanDevice::StartShaderWorkers()
             std::unique_lock<std::mutex> kLock(m_kShaderJobMutex);
             for (;;)
             {
-                m_kShaderJobCv.wait(kLock, [this] { return m_bShaderJobsStop || !m_kShaderJobs.empty(); });
+                m_kShaderJobCv.wait(
+                    kLock, [this] { return m_bShaderJobsStop || !m_kShaderJobs.empty() || !m_kTrimJobs.empty(); });
                 if (m_bShaderJobsStop)
                     return;
+                if (m_kShaderJobs.empty())  // shaders first: draws wait for them, not for trimmed variants
+                {
+                    auto kKey = m_kTrimJobs.front();
+                    m_kTrimJobs.pop_front();
+                    kLock.unlock();
+                    TrimmedOf(kKey.first, kKey.second);  // a no-clip module gone meanwhile has no source: nothing built
+                    {
+                        std::lock_guard<std::mutex> kMapLock(m_kModuleMapMutex);
+                        m_kTrimPending.erase(kKey);
+                    }
+                    m_aTrimGen++;  // the draw-thread caches pick it up
+                    kLock.lock();
+                    continue;
+                }
                 ShaderModule* m = m_kShaderJobs.front();
                 m_kShaderJobs.pop_front();
                 m->state.store(ShaderModule::kBuilding, std::memory_order_release);
@@ -2241,6 +2983,7 @@ void VulkanDevice::StopShaderWorkers()
     {
         std::lock_guard<std::mutex> kLock(m_kShaderJobMutex);
         m_bShaderJobsStop = true;
+        m_kTrimJobs.clear();
         while (!m_kShaderJobs.empty())
         {
             ShaderModule* m = m_kShaderJobs.front();
@@ -2299,6 +3042,24 @@ static void DestroyModule(VulkanDevice* d, ShaderModule& m)
         return;
     VkShaderModule h = m.module;
     VkDevice hDev = d->m_hDevice;
+    if (VkShaderModule hNoClip = m.moduleNoClip)
+    {
+        {
+            std::lock_guard<std::mutex> kLock(d->m_kModuleMapMutex);
+            d->m_kNoClipOf.erase(h);
+        }
+        d->Emit([d, hNoClip, hDev]() {
+            d->DropTrimmed(hNoClip);
+            d->PurgeModule(hNoClip);
+            vkDestroyShaderModule(hDev, hNoClip, 0);
+        });
+        m.moduleNoClip = VK_NULL_HANDLE;
+    }
+    if (m.pixel)
+    {
+        std::lock_guard<std::mutex> kLock(d->m_kModuleMapMutex);
+        d->m_kPsInMask.erase(h);
+    }
     // Purge pipelines cached by this handle, then destroy the module, on the worker in stream order (handles get reused).
     d->Emit([d, h, hDev]() {
         d->PurgeModule(h);

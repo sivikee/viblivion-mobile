@@ -1,5 +1,8 @@
 // File src: OR PDB (W:/Altar/Oblivion/Sources/TES Shared/TESSaveLoadGame.cpp).
 #include "BSHavok/bhkBlendController.h"
+#ifdef VIBLIVION
+#include "RenderThread.h"
+#endif
 #include "Oblivion/Misc/XGamerProfile.h"
 #include "Oblivion/Misc/XNotifyListener.h"
 #include "BSHavok/bhkCharacterController.h"
@@ -902,6 +905,9 @@ bool TESSaveLoadGame::SaveGame(BSFile* pFile, const char* apFileName, bool abLog
         Interface::ShowText(sCantSaveNow.uValue.str, 0, 1, 1.0f);
         return false;
     }
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);  // render thread: the save's screenshot draws the world with the renderer it is using
+#endif
 #if OBLIVION_VERSION < OBLIVION_1_2_0214
     // 1.2 change: the IO manager replaced the exterior cell loader.
     if (pExteriorCellLoader)
@@ -1320,6 +1326,9 @@ void ChangesMap::RemoveAllChanges()
 // FUNCTION PC1.2.1 0x00465860 XB1.2.1 0x82175770 PC1.2 0x00465760 PC1.1 0x0045EA60 PC1.0 0x0045EA00 XB1.0 ?.
 bool TESSaveLoadGame::LoadGame(BSFile* pFile, const char* apFileName, bool abLogStats)
 {
+#ifdef VIBLIVION
+    RenderThreadTouch(RT_TOUCH_GENERAL);   // the load closes menus and resets the scene the render thread draws
+#endif
 #ifdef VIBLIVION_OBSE
     OBSEHooks::LoadGameScope kObseLoad;  // reports the result to OBSE on every return
 #endif
@@ -4845,6 +4854,14 @@ void TESSaveLoadGame::GenerateSaveGameFileName(char* apFileName)
             *pBad = (*pBad == '"' ? 0x27 : 0x20);
             pBad++;
         }
+#if defined(VIBLIVION) && (defined(__SWITCH__) || defined(__APPLE__))
+        // Player and cell names are in the game's code page; these file systems take only UTF-8 names.
+        for (char* p = acName; *p; p++)
+        {
+            if ((UInt8)*p >= 0x80)
+                *p = '_';
+        }
+#endif
         sprintf(acPath, "%s%s%s.ess", BSUtilities::pPersonalPath, sLocalSavePath.uValue.str, acName);
         bFree = (FileFinder::pFinder ? FileFinder::pFinder->Exist(acPath, 0, 0, 0xFFFFFFFF) : FileFinder::NOTFOUND) == FileFinder::NOTFOUND;
         iTry++;
