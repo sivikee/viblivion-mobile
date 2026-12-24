@@ -9,7 +9,7 @@ on:
     branches: [mobile]
     tags: ['ios-v*']
   pull_request:
-    paths: ['toolchain/ios/**', 'src/Port/iOS/**', '.github/workflows/ios.yml']
+    paths: ['toolchain/ios/**', 'src/Port/iOS/**', 'src/Port/Mobile/**', '.github/workflows/ios.yml']
   workflow_dispatch:
 
 permissions:
