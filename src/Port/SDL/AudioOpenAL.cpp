@@ -35,6 +35,21 @@ namespace port
     static std::atomic<UInt32> s_uiErrors;
     void AudioCloseForExit();
 
+#ifdef __ANDROID__
+    // The app leaves the screen: SDL holds the game's thread in its event pump, and the mixer's would play on.
+    static int SDLCALL PauseInBackground(void*, SDL_Event* apEvent)
+    {
+        const bool bPause = apEvent->type == SDL_APP_WILLENTERBACKGROUND;
+        if ((bPause || apEvent->type == SDL_APP_DIDENTERFOREGROUND) && s_pDevice)
+        {
+            const char* pName = bPause ? "alcDevicePauseSOFT" : "alcDeviceResumeSOFT";
+            if (LPALCDEVICEPAUSESOFT pfn = (LPALCDEVICEPAUSESOFT)alcGetProcAddress(s_pDevice, pName))
+                pfn(s_pDevice);   // the resume call has the same signature
+        }
+        return 0;
+    }
+#endif
+
     bool AudioCheck(const char* apWhere)
     {
         ALenum eError = alGetError();
@@ -752,6 +767,9 @@ namespace port
             if (!s_bAtExit)  // exit() paths skip ShutdownPlatform
             {
                 s_bAtExit = true;
+#ifdef __ANDROID__
+                SDL_AddEventWatch(PauseInBackground, 0);
+#endif
                 atexit([] { AudioCloseForExit(); });
             }
         }

@@ -11,10 +11,6 @@
                 "VK_EXT_extended_dynamic_state2": 1
             },
             "features": {
-                "VkPhysicalDeviceFeatures": {
-                    "shaderClipDistance": true,
-                    "textureCompressionBC": true
-                },
                 "VkPhysicalDeviceVulkan12Features": {
                     "timelineSemaphore": true
                 },
@@ -42,7 +38,6 @@
                         "maxVertexInputAttributes": 16,
                         "maxVertexInputBindings": 17,
                         "maxColorAttachments": 4,
-                        "maxClipDistances": 6,
                         "maxImageDimension2D": 4096
                     }
                 },
@@ -70,15 +65,6 @@
                         "optimalTilingFeatures": [
                             "VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT",
                             "VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT"
-                        ]
-                    }
-                },
-                "VK_FORMAT_BC3_UNORM_BLOCK": {
-                    "VkFormatProperties": {
-                        "optimalTilingFeatures": [
-                            "VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT",
-                            "VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT",
-                            "VK_FORMAT_FEATURE_TRANSFER_DST_BIT"
                         ]
                     }
                 }
@@ -124,7 +110,7 @@
             "version": 2,
             "api-version": "1.2.0",
             "label": "Viblivion Vulkan minimum",
-            "description": "What the Vulkan RHI backend requires: Vulkan 1.2 with dynamic rendering, synchronization2 and extended dynamic state 1 and 2 through their extensions on every device (src/RHI/Vulkan/VkBaseline.h), swapchain, push descriptors, clip distances and BCn (until DXT textures are transcoded). Everything else (graphics pipeline libraries, anisotropy, wide lines, maintenance4, 4444 formats, portability subset features) is optional. Unlike VP_KHR_roadmap_2022 it needs no descriptor indexing, no 8192 textures, no sampleRateShading or storage features, but it does need VK_KHR_push_descriptor, which the roadmap profile does not include.",
+            "description": "What the Vulkan RHI backend requires: Vulkan 1.2 with dynamic rendering, synchronization2 and extended dynamic state 1 and 2 through their extensions on every device (src/RHI/Vulkan/VkBaseline.h), swapchain, and push descriptors. Everything else (BCn textures, clip distances, graphics pipeline libraries, anisotropy, wide lines, maintenance4, 4444 formats, portability subset features) is optional. Unlike VP_KHR_roadmap_2022 it needs no descriptor indexing, no 8192 textures, no sampleRateShading or storage features, but it does need VK_KHR_push_descriptor, which the roadmap profile does not include.",
             "contributors": {},
             "history": [
                 {

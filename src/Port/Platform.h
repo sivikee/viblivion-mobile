@@ -142,7 +142,7 @@ namespace port
     void InputVirtualKeyHold(UInt8 aucDik, bool abHeld);
     void InputVirtualMouseLeft(bool abDown);
 
-    // Touch screens (iOS): a finger in the menus moves the cursor to it, a tap clicks there, a drag scrolls.
+    // Touch screens (iOS, Android): a finger in the menus moves the cursor to it, a tap clicks there, a drag scrolls.
     // The cursor position a finger set since the last call, as fractions of the window.
     bool InputTakeTouchCursor(float& afX, float& afY);
     // Whether a tap came in the last 300 ms (a movie skips on it); taking it clears it.

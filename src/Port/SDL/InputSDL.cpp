@@ -337,14 +337,40 @@ namespace port
 #endif
     }
 
+    // The n-th joystick for the game, whose first pad is the one it plays with. Android lists keyboards, remotes and
+    // fingerprint readers as joysticks too: the touch controls' pad comes first there (it exists only while no real
+    // controller does), then the pads with a stick, then the rest.
+    static int PadIndex(int aiNth)
+    {
+#ifdef __ANDROID__
+        for (int iRank = 0; iRank < 3; ++iRank)
+        {
+            for (int i = 0, n = SDL_NumJoysticks(); i < n; ++i)
+            {
+                int iPad = 0;
+                if (!SDL_JoystickIsVirtual(i))
+                {
+                    char* pMapping = SDL_IsGameController(i) ? SDL_GameControllerMappingForDeviceIndex(i) : 0;
+                    iPad = pMapping && strstr(pMapping, "leftx:") ? 1 : 2;
+                    SDL_free(pMapping);
+                }
+                if (iPad == iRank && aiNth-- == 0)
+                    return i;
+            }
+        }
+#endif
+        return aiNth;
+    }
+
     UInt32 InputOpenPads(PadCaps* apCaps, UInt32 auiMax)
     {
         InputClosePads();
         if (auiMax > 8)
             auiMax = 8;
         int iCount = SDL_NumJoysticks();
-        for (int i = 0; i < iCount && s_uiPadCount < auiMax; ++i)
+        for (int n = 0; n < iCount && s_uiPadCount < auiMax; ++n)
         {
+            const int i = PadIndex(n);
             Pad& kPad = s_akPads[s_uiPadCount];
             PadCaps& kCaps = apCaps[s_uiPadCount];
             memset(&kCaps, 0, sizeof(kCaps));
@@ -454,8 +480,9 @@ namespace port
             return;   // before InputInit: retried on the next poll
         s_bXPadsChanged = false;
         int iSlot = 0;
-        for (int i = 0, n = SDL_NumJoysticks(); i < n && iSlot < 4; ++i)
+        for (int j = 0, n = SDL_NumJoysticks(); j < n && iSlot < 4; ++j)
         {
+            const int i = PadIndex(j);
             if (SDL_IsGameController(i) && (s_apXPad[iSlot] = SDL_GameControllerOpen(i)) != 0)
                 ++iSlot;
         }

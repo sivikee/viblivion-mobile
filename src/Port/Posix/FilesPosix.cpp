@@ -969,6 +969,13 @@ DWORD GetModuleFileNameA(HMODULE, LPSTR lpFilename, DWORD nSize)
     if (n < 0 || (DWORD)n >= nSize)
         return 0;
     return (DWORD)n;
+#elif defined(__ANDROID__)
+    // The process is Android's app_process: the game folder stands in, as on the Switch.
+    char acCwd[1024];
+    int n = getcwd(acCwd, sizeof(acCwd)) ? snprintf(lpFilename, nSize, "%s/Oblivion64", acCwd) : -1;
+    if (n < 0 || (DWORD)n >= nSize)
+        return 0;
+    return (DWORD)n;
 #elif defined(__APPLE__)
     char acRaw[PATH_MAX], acReal[PATH_MAX];
     uint32_t uiSize = sizeof(acRaw);

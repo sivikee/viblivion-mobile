@@ -15,6 +15,7 @@ enum class FormatConversion : uint8_t
     None,
     R8G8B8ToBGRA8,    // 24-bit RGB (memory B, G, R) -> B8G8R8A8 with alpha 255
     A4R4G4B4ToBGRA8,  // 16-bit ARGB nibbles -> B8G8R8A8, without VK_EXT_4444_formats
+    BCToBGRA8,        // DXT1-5 blocks -> B8G8R8A8, without textureCompressionBC: 4 rows of pixels a row of blocks
 };
 
 struct FormatInfo
@@ -35,6 +36,17 @@ const FormatInfo& GetFormatInfo(D3DFORMAT eFormat);
 
 // Whether the device enabled VK_EXT_4444_formats; without it A4R4G4B4 and X4R4G4B4 expand to B8G8R8A8.
 void SetPacked4444(bool bEnabled);
+
+// Whether the device samples BCn (most Mali GPUs don't); without it DXT textures are decoded to B8G8R8A8 on upload,
+// at 4 times the memory (DXT1: 8 times).
+void SetBCTextures(bool bEnabled);
+
+// 5 and 6 bit colour channels to 8.
+inline uint8_t Expand5(uint32_t v) { return (uint8_t)((v << 3) | (v >> 2)); }
+inline uint8_t Expand6(uint32_t v) { return (uint8_t)((v << 2) | (v >> 4)); }
+
+// One 4x4 DXT1-5 block as B, G, R, A pixels.
+void DecodeBCBlock(D3DFORMAT eFormat, const uint8_t* pBlock, uint8_t aOut[16][4]);
 
 // One converted row back to D3D9 layout (lock readback).
 void ConvertRowBack(const FormatInfo& kInfo, const uint8_t* pSrc, uint8_t* pDst, uint32_t uiWidth);

@@ -358,6 +358,9 @@ bool VulkanInstance::Init(std::string& error)
     m_hPhysical = kDevs[iBest];
     vkGetPhysicalDeviceProperties(m_hPhysical, &m_kProps);
     SetPacked4444(baseline::Query(m_hPhysical).b4444);
+    VkPhysicalDeviceFeatures kFeatures;
+    vkGetPhysicalDeviceFeatures(m_hPhysical, &kFeatures);
+    SetBCTextures(kFeatures.textureCompressionBC && !getenv("VK_RHI_NO_BC"));
     Log("Vulkan: GPU %s, driver 0x%08X, API %u.%u.%u", m_kProps.deviceName, m_kProps.driverVersion,
         VK_API_VERSION_MAJOR(m_kProps.apiVersion), VK_API_VERSION_MINOR(m_kProps.apiVersion),
         VK_API_VERSION_PATCH(m_kProps.apiVersion));

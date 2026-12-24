@@ -83,13 +83,14 @@ The backend sticks to valid usage and to what the implementation reports; nothin
 
 - Requirements are written down as a Vulkan profile, `Vulkan/viblivion_profiles.json` (`VP_VIBLIVION_minimum`):
   Vulkan 1.2 with `timelineSemaphore`, the dynamic rendering, synchronization2 and extended dynamic state 1 and 2
-  extensions and features, `VK_KHR_swapchain`, `VK_KHR_push_descriptor`,
-  `shaderClipDistance`, `textureCompressionBC` (until DXT is transcoded) and a few limits (20 push descriptors, 17 vertex
+  extensions and features, `VK_KHR_swapchain`, `VK_KHR_push_descriptor` and a few limits (20 push descriptors, 17 vertex
   bindings, 4 dynamic uniform buffers, 4 colour attachments). Compared with `VP_KHR_roadmap_2022` it needs far less
   (no descriptor indexing, 4096 textures, no storage or sample-rate features) but adds push descriptors, which the
   roadmap profile lacks. Device creation checks all of it and fails with a message naming what is missing.
-- Optional and used only when present: graphics pipeline libraries, `samplerAnisotropy` (clamped to
-  `maxSamplerAnisotropy`), `fillModeNonSolid`, `independentBlend` (otherwise one write mask for all targets),
+- Optional and used only when present: `textureCompressionBC` (otherwise DXT textures are decoded to BGRA8 on upload, at 4
+  to 8 times the memory), `shaderClipDistance` (otherwise user clip planes are ignored), graphics pipeline
+  libraries, `samplerAnisotropy` (clamped to `maxSamplerAnisotropy`), `fillModeNonSolid`, `independentBlend`
+  (otherwise one write mask for all targets),
   `maintenance4`, `VK_EXT_4444_formats` (otherwise A4R4G4B4 expands to BGRA8), `VK_EXT_memory_priority`, `VK_EXT_pageable_device_local_memory`, linear filtering and blit support
   per format (present, `StretchRect` and mip generation fall back to nearest or skip with a log line), the first
   depth/stencil format the device supports, swapchain composite alpha and present mode from the surface caps.
@@ -99,6 +100,8 @@ The backend sticks to valid usage and to what the implementation reports; nothin
   polygons or LOD bias those states are dropped; vertex binding strides respect `minVertexInputBindingStrideAlignment`
   and no attribute reads past its stride (the missing-attribute binding is per instance). Without view swizzles,
   L8/A8L8/X8 textures sample raw channels (a known gap; MoltenVK has swizzles on current Apple GPUs).
+- Android: a new surface when the app returns to the screen with a new native window; the swapchain keeps the identity
+  transform and the compositor turns it, so `VK_SUBOPTIMAL_KHR` is expected and ignored there.
 - Swapchain: recreated when the window size changes, after `VK_ERROR_OUT_OF_DATE_KHR` or `VK_SUBOPTIMAL_KHR`;
   skipped while minimised. Tested by resizing, minimising and restoring the window during a run (clean under core
   validation).
@@ -195,10 +198,10 @@ rings, buffer bytes, CPU copies of buffers and textures, command-stream chunks a
 ## Texture formats
 
 `Vulkan/VkFormats.cpp: GetFormatInfo` is the single place that maps a D3D9 format to the backend format, swizzle,
-block size and CPU conversion; `ParseDDS` is the single place file data enters. A target without BCn (Mali, most
-GLES devices) needs DXT textures transcoded: either offline (Data\Textures repacked to ETC2/ASTC, with a new
-`D3DFORMAT` FOURCC handled in `GetFormatInfo`/`ParseDDS`) or at load time inside `CreateTextureFromDDS`. The Vulkan
-backend logs at start-up when `textureCompressionBC` is missing.
+block size and CPU conversion; `ParseDDS` is the single place file data enters. On a device without BCn (Mali) the
+Vulkan backend decodes DXT textures to BGRA8 as it uploads them (`FormatConversion::BCToBGRA8`) and logs that at
+start-up; `VK_RHI_NO_BC=1` does it on any device. Data\Textures repacked to ETC2 or ASTC would save that memory, with a
+new `D3DFORMAT` FOURCC handled in `GetFormatInfo`/`ParseDDS`.
 
 ## What a GLES 3 backend has to provide
 

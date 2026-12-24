@@ -1,0 +1,85 @@
+# The Android app (toolchain/android): static dependencies (cached by the script that builds them) and the .apk as an
+# artifact. An android-v* tag also publishes the .apk as a release, but not as the latest: ViblivionEverywhere takes
+# the iOS app from the latest release.
+# Signing: the ANDROID_KEYSTORE_BASE64 (a keystore, base64), ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS secrets.
+# Without them builds get a throwaway key, which a tag's release refuses: such an app could never be updated.
+name: android
+
+on:
+  push:
+    branches: [mobile]
+    tags: ['android-v*']
+  pull_request:
+    paths: ['toolchain/android/**', 'src/Port/Android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy ninja-build
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "build-tools;36.0.0" "platforms;android-36" >/dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+      - name: Dependencies cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/android-deps
+          key: android-deps-${{ hashFiles('toolchain/android/build-deps.sh', 'toolchain/android/ndk.sh') }}
+      - name: Build
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          NAME=viblivion-${GITHUB_SHA::7}-android.apk
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ -n "$KEYSTORE" ] || { echo "::error::a release needs the signing secrets"; exit 1; }
+            NAME=viblivion-${GITHUB_REF_NAME#android-}-android.apk
+            export ANDROID_VERSION=${GITHUB_REF_NAME#android-v}
+          fi
+          if [ -n "$KEYSTORE" ]; then
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            export ANDROID_KEYSTORE=$RUNNER_TEMP/release.keystore
+          fi
+          toolchain/android/build.sh "$PWD/build/$NAME"
+          rm -f "$RUNNER_TEMP/release.keystore"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: viblivion-android
+          path: build/*.apk
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/android-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: viblivion-android
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<'EOF2'
+          viblivion, the native 64-bit port of The Elder Scrolls IV: Oblivion by [new-coke](https://github.com/new-coke/viblivion), built on SurDno's [tes4decomp-public](https://github.com/SurDno/tes4decomp-public), as an Android app.
+
+          Needs a 64-bit device with Android 10 or newer and a recent Vulkan driver, and the original 2006 Oblivion's files: copy your Oblivion folder to the device, start the app and choose it.
+          EOF2
+          gh release create "$TAG" dist/*.apk --repo "$GITHUB_REPOSITORY" --latest=false --title "viblivion for Android ${TAG#android-}" --notes-file notes.md

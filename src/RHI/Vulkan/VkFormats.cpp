@@ -71,12 +71,27 @@ static const FormatInfo kExpanded4444[] = {
 };
 static bool s_bPacked4444 = true;
 
+static const FormatInfo kDecodedBC[] = {
+    {D3DFMT_DXT1, VK_FORMAT_B8G8R8A8_UNORM, ID, 8, 4, 64, false, false, FormatConversion::BCToBGRA8},
+    {D3DFMT_DXT2, VK_FORMAT_B8G8R8A8_UNORM, ID, 16, 4, 64, false, false, FormatConversion::BCToBGRA8},
+    {D3DFMT_DXT3, VK_FORMAT_B8G8R8A8_UNORM, ID, 16, 4, 64, false, false, FormatConversion::BCToBGRA8},
+    {D3DFMT_DXT4, VK_FORMAT_B8G8R8A8_UNORM, ID, 16, 4, 64, false, false, FormatConversion::BCToBGRA8},
+    {D3DFMT_DXT5, VK_FORMAT_B8G8R8A8_UNORM, ID, 16, 4, 64, false, false, FormatConversion::BCToBGRA8},
+};
+static bool s_bBCTextures = true;
+
 void SetPacked4444(bool bEnabled) { s_bPacked4444 = bEnabled; }
+
+void SetBCTextures(bool bEnabled) { s_bBCTextures = bEnabled; }
 
 const FormatInfo& GetFormatInfo(D3DFORMAT eFormat)
 {
     if (!s_bPacked4444)
         for (const FormatInfo& k : kExpanded4444)
+            if (k.d3d == eFormat)
+                return k;
+    if (!s_bBCTextures)
+        for (const FormatInfo& k : kDecodedBC)
             if (k.d3d == eFormat)
                 return k;
     for (const FormatInfo& k : kFormats)
@@ -95,6 +110,84 @@ uint32_t FormatRows(const FormatInfo& kInfo, uint32_t uiHeight)
     return (uiHeight + kInfo.blockDim - 1) / kInfo.blockDim;
 }
 
+static void DecodeBCColorBlock(const uint8_t* pBlk, bool bForce4Color, uint8_t aOut[16][4])
+{
+    const uint16_t c0 = (uint16_t)(pBlk[0] | (pBlk[1] << 8));
+    const uint16_t c1 = (uint16_t)(pBlk[2] | (pBlk[3] << 8));
+    const uint32_t uiBits =
+        (uint32_t)pBlk[4] | ((uint32_t)pBlk[5] << 8) | ((uint32_t)pBlk[6] << 16) | ((uint32_t)pBlk[7] << 24);
+    uint8_t col[4][4];
+    col[0][0] = Expand5(c0 & 0x1Fu);
+    col[0][1] = Expand6((c0 >> 5) & 0x3Fu);
+    col[0][2] = Expand5((c0 >> 11) & 0x1Fu);
+    col[0][3] = 255;
+    col[1][0] = Expand5(c1 & 0x1Fu);
+    col[1][1] = Expand6((c1 >> 5) & 0x3Fu);
+    col[1][2] = Expand5((c1 >> 11) & 0x1Fu);
+    col[1][3] = 255;
+    if (bForce4Color || c0 > c1)
+    {
+        for (int ch = 0; ch < 3; ch++)
+        {
+            col[2][ch] = (uint8_t)((2u * col[0][ch] + col[1][ch] + 1u) / 3u);
+            col[3][ch] = (uint8_t)((col[0][ch] + 2u * col[1][ch] + 1u) / 3u);
+        }
+        col[2][3] = col[3][3] = 255;
+    }
+    else
+    {
+        for (int ch = 0; ch < 3; ch++)
+            col[2][ch] = (uint8_t)((col[0][ch] + col[1][ch]) >> 1);
+        col[2][3] = 255;
+        col[3][0] = col[3][1] = col[3][2] = col[3][3] = 0;
+    }
+    for (int i = 0; i < 16; i++)
+        memcpy(aOut[i], col[(uiBits >> (i * 2)) & 3u], 4);
+}
+
+void DecodeBCBlock(D3DFORMAT eFormat, const uint8_t* pBlock, uint8_t aOut[16][4])
+{
+    const bool bBC1 = eFormat == D3DFMT_DXT1;
+    const bool bBC2 = eFormat == D3DFMT_DXT2 || eFormat == D3DFMT_DXT3;
+    if (bBC1)
+    {
+        DecodeBCColorBlock(pBlock, false, aOut);
+    }
+    else if (bBC2)
+    {
+        DecodeBCColorBlock(pBlock + 8, true, aOut);
+        for (int i = 0; i < 16; i++)
+        {
+            uint8_t n = (pBlock[i >> 1] >> ((i & 1) * 4)) & 0xFu;
+            aOut[i][3] = (uint8_t)((n << 4) | n);
+        }
+    }
+    else
+    {
+        DecodeBCColorBlock(pBlock + 8, true, aOut);
+        uint8_t aPal[8];
+        aPal[0] = pBlock[0];
+        aPal[1] = pBlock[1];
+        if (aPal[0] > aPal[1])
+        {
+            for (int k = 1; k <= 6; k++)
+                aPal[k + 1] = (uint8_t)(((7 - k) * aPal[0] + k * aPal[1] + 3) / 7);
+        }
+        else
+        {
+            for (int k = 1; k <= 4; k++)
+                aPal[k + 1] = (uint8_t)(((5 - k) * aPal[0] + k * aPal[1] + 2) / 5);
+            aPal[6] = 0;
+            aPal[7] = 255;
+        }
+        uint64_t uiIdx = 0;
+        for (int b = 0; b < 6; b++)
+            uiIdx |= (uint64_t)pBlock[2 + b] << (b * 8);
+        for (int i = 0; i < 16; i++)
+            aOut[i][3] = aPal[(uiIdx >> (i * 3)) & 7u];
+    }
+}
+
 void ConvertRows(const FormatInfo& kInfo, const uint8_t* pSrc, uint32_t uiSrcPitch, uint8_t* pDst,
                  uint32_t uiDstPitch, uint32_t uiWidth, uint32_t uiRows)
 {
@@ -103,6 +196,24 @@ void ConvertRows(const FormatInfo& kInfo, const uint8_t* pSrc, uint32_t uiSrcPit
         uint32_t uiBytes = FormatPitch(kInfo, uiWidth);
         for (uint32_t y = 0; y < uiRows; y++)
             memcpy(pDst + (size_t)y * uiDstPitch, pSrc + (size_t)y * uiSrcPitch, uiBytes);
+        return;
+    }
+    if (kInfo.conversion == FormatConversion::BCToBGRA8)
+    {
+        // A row of blocks becomes 4 rows of pixels: uiDstPitch is the bytes of all 4.
+        const uint32_t uiBlocks = (uiWidth + 3) / 4, uiRowBytes = uiBlocks * 16;
+        for (uint32_t y = 0; y < uiRows; y++)
+        {
+            const uint8_t* s = pSrc + (size_t)y * uiSrcPitch;
+            uint8_t* d = pDst + (size_t)y * uiDstPitch;
+            for (uint32_t x = 0; x < uiBlocks; x++)
+            {
+                uint8_t aPix[16][4];
+                DecodeBCBlock(kInfo.d3d, s + (size_t)x * kInfo.blockBytes, aPix);
+                for (uint32_t r = 0; r < 4; r++)
+                    memcpy(d + (size_t)r * uiRowBytes + (size_t)x * 16, aPix[(size_t)r * 4], 16);
+            }
+        }
         return;
     }
     for (uint32_t y = 0; y < uiRows; y++)

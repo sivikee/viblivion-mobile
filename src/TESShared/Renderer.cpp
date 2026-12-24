@@ -1354,7 +1354,11 @@ NiDX9Renderer* Renderer::Init(HWND ahWnd, HINSTANCE ahInstance)
     }
 #endif
     else
+#ifdef __ANDROID__
+        SetAdapterMessage("This device's graphics driver (Vulkan) lacks something the game needs. viblivion.log in the app's folder says what.");
+#else
         SetAdapterMessage("Unknown error creating the Gamebryo Renderer.");
+#endif
 #ifdef VIBLIVION
     // A failed RHI device takes its instance with it, where retail kept the D3D9 object: stop with the reason.
     if (!Renderer::spRenderer.m_pObject)

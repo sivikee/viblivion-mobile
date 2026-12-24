@@ -5,6 +5,7 @@
 #import <GameController/GameController.h>
 #import <QuartzCore/QuartzCore.h>
 #import <UIKit/UIKit.h>
+#include "Port/Mobile/SaveSync.h"
 #include "Port/iOS/IosPort.h"
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -388,6 +389,7 @@ namespace
     VTouchOverlay* g_pOverlay;
     UIButton* g_pToggle;   // "Touch controls: On/Off", in the menus
     UIButton* g_pBack;     // "Back", in the menus: the pad's B, which closes a menu that a tap opened (Inventory)
+    UIButton* g_pSync;     // "Sync saves", in the menus about saves, with a controller too; its text is how far it is
     NSString* const kEnabledKey = @"TouchControls";
 
     bool Enabled()
@@ -445,6 +447,21 @@ namespace
             UIEdgeInsets kSafe = pParent.safeAreaInsets;
             g_pBack.frame = CGRectMake(kSafe.left + 16, kSafe.top + 12, 96, 36);
         }
+        const bool bSync = bMenu && port::SaveSyncOffered();
+        g_pSync.hidden = !bSync;
+        if (bSync)   // under the toggle
+        {
+            NSString* pLabel = [NSString stringWithUTF8String:port::SaveSyncLabel().c_str()];
+            if (pLabel && ![pLabel isEqualToString:[g_pSync titleForState:UIControlStateNormal]])
+                [g_pSync setTitle:pLabel forState:UIControlStateNormal];
+            UIView* pParent = g_pSync.superview;
+            UIEdgeInsets kSafe = pParent.safeAreaInsets;
+            CGFloat fMost = pParent.bounds.size.width - kSafe.left - kSafe.right - 32;
+            CGFloat fWidth = MIN(fMost, [g_pSync sizeThatFits:CGSizeZero].width + 28);
+            CGRect f = CGRectMake(pParent.bounds.size.width - kSafe.right - 16 - fWidth, kSafe.top + 56, fWidth, 36);
+            if (!CGRectEqualToRect(f, g_pSync.frame))
+                g_pSync.frame = f;
+        }
     }
 }
 
@@ -462,6 +479,10 @@ namespace
 {
     if (g_pPad)
         SDL_JoystickSetVirtualButton(g_pPad, SDL_CONTROLLER_BUTTON_B, 1);
+}
+- (void)sync:(id)apSender
+{
+    port::SaveSyncPress(UIDevice.currentDevice.name.UTF8String);
 }
 - (void)backUp:(id)apSender
 {
@@ -482,6 +503,7 @@ namespace ios
         if (pParent && pParent.subviews.lastObject != g_pToggle)
         {
             [pParent bringSubviewToFront:g_pBack];
+            [pParent bringSubviewToFront:g_pSync];
             [pParent bringSubviewToFront:g_pToggle];
         }
     }
@@ -527,6 +549,16 @@ namespace ios
         [g_pBack addTarget:s_pTarget action:@selector(backUp:)
            forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
         [pWindow addSubview:g_pBack];
+        g_pSync = [UIButton buttonWithType:UIButtonTypeSystem];
+        g_pSync.backgroundColor = g_pToggle.backgroundColor;
+        g_pSync.layer.cornerRadius = 18;
+        g_pSync.layer.borderWidth = 1;
+        g_pSync.layer.borderColor = g_pToggle.layer.borderColor;
+        g_pSync.tintColor = UIColor.whiteColor;
+        g_pSync.titleLabel.font = g_pToggle.titleLabel.font;
+        g_pSync.hidden = YES;
+        [g_pSync addTarget:s_pTarget action:@selector(sync:) forControlEvents:UIControlEventTouchUpInside];
+        [pWindow addSubview:g_pSync];
         ShowToggleState();
         for (NSNotificationName n in @[GCControllerDidConnectNotification, GCControllerDidDisconnectNotification])
             [[NSNotificationCenter defaultCenter] addObserverForName:n object:nil queue:NSOperationQueue.mainQueue

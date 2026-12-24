@@ -10,8 +10,12 @@
 #            (Apple clang and ld64; SDL2, OpenAL Soft, MoltenVK and shaderc from Homebrew)
 #   iOS:     toolchain/ios/build-deps.sh iphoneos, then
 #            cmake -G Ninja -B build/ios -DCMAKE_TOOLCHAIN_FILE=toolchain/ios/toolchain-ios.cmake (an unsigned .app)
+#   Android: toolchain/android/build.sh (dependencies, libmain.so, the .apk)
 #   Switch:  cmake --preset switch (devkitPro); toolchain/switch/build.sh adds deps
 cmake_minimum_required(VERSION 3.20)
+if(CMAKE_TOOLCHAIN_FILE MATCHES "toolchain-android")
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 project(Oblivion C CXX)
 if(DEFINED TES4_STATIC_DEPS AND NOT DEFINED VIBLIVION_STATIC_DEPS)   # the old name
     set(VIBLIVION_STATIC_DEPS ${TES4_STATIC_DEPS})
@@ -77,6 +81,11 @@ else()
             if(NOT EXISTS ${VIBLIVION_STATIC_DEPS}/MoltenVK.framework)
                 message(FATAL_ERROR "No ${VIBLIVION_STATIC_DEPS}: run toolchain/ios/build-deps.sh ${VIBLIVION_IOS_SDK}")
             endif()
+        elseif(ANDROID)
+            set(VIBLIVION_STATIC_DEPS ${CMAKE_SOURCE_DIR}/build/android-deps CACHE PATH "toolchain/android/build-deps.sh output")
+            if(NOT EXISTS ${VIBLIVION_STATIC_DEPS}/lib/libSDL2.so)
+                message(FATAL_ERROR "No ${VIBLIVION_STATIC_DEPS}: run toolchain/android/build-deps.sh")
+            endif()
         else()
             set(VIBLIVION_STATIC_DEPS "" CACHE PATH "static SDL2, OpenAL Soft and glslang (toolchain/tools/build_deps.sh)")
         endif()
@@ -89,6 +98,12 @@ else()
                       CoreMotion Foundation GameController IOSurface Metal OpenGLES QuartzCore UIKit)
                 list(APPEND SDL2_LIBRARIES "-framework ${f}")
             endforeach()
+        elseif(ANDROID)
+            # SDL2 stays a shared library: its Java side loads it by name.
+            set(SDL2_INCLUDE_DIRS ${VIBLIVION_STATIC_DEPS}/include/SDL2)
+            set(OPENAL_INCLUDE_DIR ${VIBLIVION_STATIC_DEPS}/include/AL)
+            set(OPENAL_LIBRARY ${VIBLIVION_STATIC_DEPS}/lib/libopenal.a OpenSLES)
+            set(SDL2_LIBRARIES ${VIBLIVION_STATIC_DEPS}/lib/libSDL2.so)
         elseif(VIBLIVION_STATIC_DEPS)
             set(SDL2_INCLUDE_DIRS ${VIBLIVION_STATIC_DEPS}/include/SDL2)
             set(OPENAL_INCLUDE_DIR ${VIBLIVION_STATIC_DEPS}/include/AL)
@@ -113,6 +128,9 @@ else()
     list(APPEND VIBLIVION_DEFINES WIN32)
     if(IOS)
         list(APPEND VIBLIVION_DEFINES VIBLIVION_IOS)   # iOS apps don't quit themselves: no Exit in the menus
+    endif()
+    if(IOS OR ANDROID)
+        list(APPEND VIBLIVION_DEFINES VIBLIVION_SAVE_SYNC)   # Port/Mobile: Sync saves in the menus
     endif()
     # OPENAL_INCLUDE_DIR ends in AL/ (FindOpenAL); the code includes <AL/al.h>.
     get_filename_component(VIBLIVION_OPENAL_PARENT ${OPENAL_INCLUDE_DIR} DIRECTORY)
@@ -204,7 +222,7 @@ else()
         set(VIBLIVION_FFMPEG_TARGET linux-${CMAKE_SYSTEM_PROCESSOR})
         set(VIBLIVION_SO .so)
     endif()
-    if(IOS)
+    if(IOS OR ANDROID)
         set(FFMPEG_INCLUDE_DIRS ${VIBLIVION_STATIC_DEPS}/include)
         set(FFMPEG_LIBRARIES ${VIBLIVION_STATIC_DEPS}/lib/libavformat.a ${VIBLIVION_STATIC_DEPS}/lib/libavcodec.a
             ${VIBLIVION_STATIC_DEPS}/lib/libswscale.a ${VIBLIVION_STATIC_DEPS}/lib/libavutil.a)
@@ -298,11 +316,22 @@ if(WIN32)
     add_executable(Oblivion WIN32 ${Oblivion_SOURCES} ${CMAKE_SOURCE_DIR}/build/link/Oblivion.res)
 elseif(IOS)
     # The touch controls (UIKit, Objective-C++), built apart: Win32Compat.h's names clash with the system headers.
-    add_library(IosPort STATIC ${SRC}/Port/iOS/TouchControls.mm ${SRC}/Port/iOS/IosPaths.mm)
+    add_library(IosPort STATIC ${SRC}/Port/iOS/TouchControls.mm ${SRC}/Port/iOS/IosPaths.mm
+        ${SRC}/Port/Mobile/SaveSync.cpp)
+    set_target_properties(IosPort PROPERTIES CXX_STANDARD 17)
     target_include_directories(IosPort PRIVATE ${SRC} ${SDL2_INCLUDE_DIRS})
     target_compile_options(IosPort PRIVATE -fobjc-arc -fno-exceptions -Werror=return-type)
     list(APPEND VIBLIVION_LIBS IosPort)
     add_executable(Oblivion MACOSX_BUNDLE ${Oblivion_SOURCES})
+elseif(ANDROID)
+    # JNI code, built apart: Win32Compat.h's names clash with the system headers.
+    add_library(AndroidPort STATIC ${SRC}/Port/Android/AndroidPort.cpp ${SRC}/Port/Mobile/SaveSync.cpp)
+    set_target_properties(AndroidPort PROPERTIES CXX_STANDARD 17)
+    target_include_directories(AndroidPort PRIVATE ${SRC} ${SDL2_INCLUDE_DIRS})
+    target_compile_options(AndroidPort PRIVATE -fno-exceptions -Werror=return-type)
+    list(APPEND VIBLIVION_LIBS AndroidPort)
+    add_library(Oblivion SHARED ${Oblivion_SOURCES})   # the app's Java side loads it (libmain.so) and calls SDL_main
+    set_target_properties(Oblivion PROPERTIES OUTPUT_NAME main)
 else()
     add_executable(Oblivion ${Oblivion_SOURCES})
 endif()
@@ -456,6 +485,13 @@ elseif(NX)
                 ${NX_GLYPHS} ${NX_ROMFS_DEPENDS}
         VERBATIM)
     add_custom_target(nro ALL DEPENDS ${CMAKE_BINARY_DIR}/Oblivion.nro)
+elseif(ANDROID)
+    target_link_libraries(Oblivion PRIVATE -Wl,--start-group ${VIBLIVION_LIBS} -Wl,--end-group
+        ${SDL2_LIBRARIES} ${OPENAL_LIBRARY} ${FFMPEG_LIBRARIES} ${VIBLIVION_STATIC_DEPS}/lib/libglslang-all.a android log m dl)
+    # Only what Java calls is exported; the rest binds inside the library (the port's own rand and srand too).
+    target_link_options(Oblivion PRIVATE -Wl,--error-limit=0 -Wl,--wrap=fopen -Wl,@${SRC}/Port/Posix/elf_aliases.rsp
+        -Wl,--version-script=${CMAKE_SOURCE_DIR}/toolchain/android/exports.map)
+    set_target_properties(Oblivion PROPERTIES LINK_DEPENDS ${CMAKE_SOURCE_DIR}/toolchain/android/exports.map)
 else()
     # Libraries reference each other in both directions (the vcproj build links them as one set).
     target_link_libraries(Oblivion PRIVATE -Wl,--start-group ${VIBLIVION_LIBS} -Wl,--end-group
@@ -474,7 +510,7 @@ else()
     add_custom_command(TARGET Oblivion POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${VIBLIVION_FFMPEG_SOS} $<TARGET_FILE_DIR:Oblivion>)
 endif()
-if(NOT NX AND NOT IOS)   # iOS: in the .app
+if(NOT NX AND NOT IOS AND NOT ANDROID)   # in the .app and the .apk
     # Controller prompt glyphs (GamepadUI::GlyphTexture) beside the binary; the Switch carries them in romfs.
     # Its own target, so new glyphs are copied without the binary relinking.
     add_custom_target(glyphs ALL
@@ -482,7 +518,7 @@ if(NOT NX AND NOT IOS)   # iOS: in the .app
         DEPENDS Oblivion)
 endif()
 
-if(IOS)
+if(IOS OR ANDROID)
     return()   # shader_precompile is a tool for the build machine; the Mac or PC that installs the app can bring VkShaders
 endif()
 

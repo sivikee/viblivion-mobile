@@ -10,3 +10,5 @@ build/linux/
 build/linux-dev/
 build/linux-deps/
 build/macos-deps/
+build/android/
+build/android-deps/

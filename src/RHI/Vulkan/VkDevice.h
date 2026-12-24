@@ -886,6 +886,10 @@ public:
     HWND m_hWnd = 0;
     D3DPRESENT_PARAMETERS m_kParams;
     VkSurfaceKHR m_hSurface = VK_NULL_HANDLE;
+    void* m_pSurfaceWindow = 0;  // the native window m_hSurface is on (platform::GetSurfaceWindow)
+    bool m_bSurfaceLost = false;
+    void RecreateSurface();
+    bool SwapchainStale(VkResult r) const;
     VkSwapchainKHR m_hSwapchain = VK_NULL_HANDLE;
     std::vector<VkImage> m_kSwapImages;
     std::vector<VkImageView> m_kSwapViews;
@@ -1172,7 +1176,7 @@ public:
     std::string m_kShotPath;  // worker: the screenshot this present writes
     Limits m_kLimits = {};
     VkDeviceSize m_uiRingSize = 32ull << 20;
-    bool m_bBC = true;  // BCn sampling supported (Mali has none: those textures need an offline transcode)
+    bool m_bClipDistance = true;  // shaderClipDistance; without it user clip planes clip nothing
     bool m_bSubmittingFrame = false;  // the submit Present makes (ends the profiled frame)
     bool m_bLabels = false;
     std::vector<std::string> m_kEventStack;

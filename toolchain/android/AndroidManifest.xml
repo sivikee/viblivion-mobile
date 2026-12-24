@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- package.sh fills in versionCode and versionName. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.github.viblivion"
+    android:installLocation="auto">
+    <!-- 1.2 and the extensions the renderer needs are checked at start, with a message (VkInstance.cpp). -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+    <uses-feature android:name="android.hardware.gamepad" android:required="false" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.INTERNET" />   <!-- Sync saves, with a computer on the local network -->
+    <!-- Pointer tagging off: the engine keeps flags in pointers' spare bits and compares them as numbers.
+         hasFragileUserData: uninstalling asks whether to keep the saves and the game's files. -->
+    <application android:label="Oblivion" android:icon="@mipmap/icon" android:theme="@style/App"
+        android:isGame="true" android:appCategory="game" android:hardwareAccelerated="true"
+        android:allowBackup="false" android:hasFragileUserData="true" android:largeHeap="true"
+        android:extractNativeLibs="false" android:allowNativeHeapPointerTagging="false">
+        <activity android:name=".SetupActivity" android:exported="true" android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+        </activity>
+        <!-- Its own process: the engine starts once per process, so each start gets a fresh one. -->
+        <activity android:name=".GameActivity" android:exported="false" android:process=":game"
+            android:launchMode="singleTask" android:taskAffinity="" android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="false" android:excludeFromRecents="false"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|touchscreen|mcc|mnc" />
+    </application>
+</manifest>

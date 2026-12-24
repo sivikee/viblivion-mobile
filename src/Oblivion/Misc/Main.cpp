@@ -790,6 +790,9 @@ class NiAVObject;
 #include "TESShared/TESTerrainLODManager.h"
 #include "TESShared/MenuGameSettings.h"
 #include "Port/Platform.h"
+#ifdef VIBLIVION_SAVE_SYNC
+#include "Port/Mobile/SaveSync.h"
+#endif
 #if defined(_WIN32) && defined(VIBLIVION_SDL)
 #include "RHI/RHI.h"
 #endif
@@ -2790,6 +2793,15 @@ void Main::OnIdle()
         // The on-screen controls show only in play (Interface::IsInMenuMode, which is inline in its unit).
         InterfaceManager* pInterface = InterfaceManager::Instance(false, true);
         port::InputSetMenuMode(!pInterface || pInterface->IsInMenuMode());
+#ifdef VIBLIVION_SAVE_SYNC
+        // Sync saves shows in the menus where saves are chosen, and what it brings in goes on their lists.
+        const bool bSaveMenus = !Tile::GetMenuByClass(Interface::eLoadingMenu) &&
+                                (Tile::GetMenuByClass(Interface::eMainMenu) || Tile::GetMenuByClass(Interface::ePauseMenu) ||
+                                 Tile::GetMenuByClass(Interface::eLoadMenu) || Tile::GetMenuByClass(Interface::eSaveMenu));
+        port::SaveSyncOffer(bSaveMenus);
+        if (bSaveMenus && port::SaveSyncArrived() && LoadgameMenu::RefreshSaves())
+            port::SaveSyncListed();
+#endif
     }
 #endif
 #endif
