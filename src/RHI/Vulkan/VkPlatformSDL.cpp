@@ -5,6 +5,9 @@
 #include "Port/Platform.h"
 
 #include <SDL.h>
+#ifdef __ANDROID__
+#include <SDL_syswm.h>
+#endif
 #include <SDL_vulkan.h>
 #include <algorithm>
 
@@ -37,11 +40,26 @@ VkResult CreateSurface(VkInstance hInstance, void*, VkSurfaceKHR* pSurface)
     return SDL_Vulkan_CreateSurface(Window(), hInstance, pSurface) ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
 }
 
+void* GetSurfaceWindow()
+{
+#ifdef __ANDROID__
+    SDL_SysWMinfo kInfo;
+    SDL_VERSION(&kInfo.version);
+    if (Window() && SDL_GetWindowWMInfo(Window(), &kInfo))
+        return kInfo.info.android.window;
+#endif
+    return 0;
+}
+
 bool GetWindowClientSize(void*, uint32_t& uiWidth, uint32_t& uiHeight)
 {
     SDL_Window* pWindow = Window();
     if (!pWindow || (SDL_GetWindowFlags(pWindow) & SDL_WINDOW_MINIMIZED))
         return false;
+#ifdef __ANDROID__
+    if (!GetSurfaceWindow())
+        return false;   // off the screen
+#endif
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(pWindow, &w, &h);   // not the Metal layer's size (PlatformSDL.cpp PixelDensity)
     uiWidth = (uint32_t)std::max(w, 0);

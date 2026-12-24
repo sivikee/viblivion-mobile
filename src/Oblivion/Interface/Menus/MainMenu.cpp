@@ -337,6 +337,22 @@ void MainMenu::SetContinueVisible(bool abVisible)
 }
 
 // Continue last save question callback.
+#ifdef VIBLIVION_SAVE_SYNC
+void MainMenu::RefreshSaves()
+{
+    Tile* pTile = Tile::GetMenuByClass(Interface::eMainMenu);
+    MainMenu* pMenu = pTile ? (MainMenu*)pTile->GetMenu() : 0;
+    if (!pMenu)
+        return;
+    // Continue loads the first of this list; an open load menu has just made it, and shows it.
+    if (!Tile::GetMenuByClass(Interface::eLoadMenu))
+        pSaveLoadGame->BuildSaveGameList();
+    BSSimpleList<SaveGameFile*>* pSaves = pSaveLoadGame->GetSaveGameList();
+    if (pMenu->pContinueButton && pSaves && pSaves->GetItem())
+        SetContinueVisible(true);
+}
+#endif
+
 // Name src: OR PDB.
 // FUNCTION PC1.2.1 0x005B5D60 XB1.2.1 0x8232AC48 PC1.2 0x005B5B70 PC1.1 0x005A7CC0 PC1.0 0x005A7FC0 XB1.0 ?.
 void MainMenu::ConfirmLoadGame()

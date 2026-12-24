@@ -1289,8 +1289,8 @@ BOOL HeapSummary(HANDLE, DWORD, HEAP_SUMMARY* p)
     p->cbAllocated = m.size_in_use;
     p->cbCommitted = p->cbReserved = m.size_allocated;
 #else
-#ifdef __SWITCH__
-    struct mallinfo m = mallinfo();   // newlib: no mallinfo2, but its fields are size_t already
+#if defined(__SWITCH__) || defined(__ANDROID__)
+    struct mallinfo m = mallinfo();   // newlib, bionic: no mallinfo2, but its fields are size_t already
 #else
     struct mallinfo2 m = mallinfo2();
 #endif
@@ -1363,6 +1363,23 @@ BOOL TerminateProcess(HANDLE, UINT uExitCode)
     AsyncShutdown();
     port::nx::GpuClockRestore();
     port::nx::ProfilerFinish();
+    _exit((int)uExitCode);
+}
+#elif defined(__ANDROID__)
+// No exit(): its static destructors would run under the app's other (Java) threads.
+namespace port
+{
+void FlushIniWrites();   // Port/Platform.h
+}
+void ExitProcess(UINT uExitCode)
+{
+    port::FlushIniWrites();
+    fflush(0);
+    _exit((int)uExitCode);
+}
+BOOL TerminateProcess(HANDLE, UINT uExitCode)
+{
+    port::FlushIniWrites();
     _exit((int)uExitCode);
 }
 #else

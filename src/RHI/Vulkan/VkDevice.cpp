@@ -264,6 +264,7 @@ bool VulkanDevice::Init(HWND hFocusWindow, D3DPRESENT_PARAMETERS* pParams, std::
         m_kParams.BackBufferFormat = D3DFMT_X8R8G8B8;
     *pParams = m_kParams;
 
+    m_pSurfaceWindow = platform::GetSurfaceWindow();
     VkResult r = platform::CreateSurface(m_hInstance, m_hWnd, &m_hSurface);
     if (r != VK_SUCCESS)
     {
@@ -327,14 +328,11 @@ bool VulkanDevice::Init(HWND hFocusWindow, D3DPRESENT_PARAMETERS* pParams, std::
     m_bPreciseOcclusion = a.occlusionQueryPrecise != VK_FALSE;
     f.wideLines = a.wideLines;
     f.shaderStorageImageWriteWithoutFormat = a.shaderStorageImageWriteWithoutFormat;
-    if (!a.shaderClipDistance)
-    {
-        error = "shaderClipDistance missing";
-        return false;
-    }
-    m_bBC = a.textureCompressionBC != VK_FALSE;
-    if (!m_bBC)
-        Log("Vulkan: no BCn texture support; DXT textures need a transcode (not implemented)");
+    m_bClipDistance = a.shaderClipDistance != VK_FALSE;
+    if (!m_bClipDistance)
+        Log("Vulkan: no shaderClipDistance; user clip planes are ignored");
+    if (GetFormatInfo(D3DFMT_DXT1).conversion != FormatConversion::None)
+        Log("Vulkan: no BCn texture support; DXT textures are decoded to BGRA8 (4 to 8 times the memory)");
     m_kLimits = GetConfiguredLimits();
     if (m_kLimits.uploadRingMB)
         m_uiRingSize = (VkDeviceSize)m_kLimits.uploadRingMB << 20;
@@ -406,9 +404,10 @@ bool VulkanDevice::Init(HWND hFocusWindow, D3DPRESENT_PARAMETERS* pParams, std::
         vkGetPhysicalDeviceProperties2(m_hPhysical, &kP2);
         m_bDepthTransferDst = kDriver.driverID != VK_DRIVER_ID_MESA_NVK;
         const VkPhysicalDeviceLimits& l = kP2.properties.limits;
-        if (kPush.maxPushDescriptors < 20 || l.maxBoundDescriptorSets < 2 || l.maxDescriptorSetUniformBuffersDynamic < 4 ||
-            l.maxPerStageDescriptorSamplers < 16 || l.maxVertexInputBindings < 17 || l.maxVertexInputAttributes < 16 ||
-            l.maxColorAttachments < kMaxRenderTargets || l.maxClipDistances < 6)
+        if (kPush.maxPushDescriptors < 20 || l.maxBoundDescriptorSets < 2 ||
+            l.maxDescriptorSetUniformBuffersDynamic < 4 || l.maxPerStageDescriptorSamplers < 16 ||
+            l.maxVertexInputBindings < 17 || l.maxVertexInputAttributes < 16 ||
+            l.maxColorAttachments < kMaxRenderTargets || (m_bClipDistance && l.maxClipDistances < 6))
         {
             error = "device limits below the minimum (see viblivion_profiles.json)";
             return false;
@@ -1566,8 +1565,36 @@ void VulkanDevice::DestroySwapchain()
     m_hSwapchain = VK_NULL_HANDLE;
 }
 
+// A present or acquire result after which the swapchain has to be made again.
+bool VulkanDevice::SwapchainStale(VkResult r) const
+{
+#ifdef __ANDROID__
+    // Suboptimal is every frame's answer in landscape (CreateSwapchain's identity transform); W_Present sees new sizes.
+    return r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_ERROR_SURFACE_LOST_KHR;
+#else
+    return r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR;
+#endif
+}
+
+// Android: the app came back to the screen with a new native window. The caller waited for the device to idle.
+void VulkanDevice::RecreateSurface()
+{
+    DestroySwapchain();
+    if (m_hSurface)
+        vkDestroySurfaceKHR(m_hInstance, m_hSurface, 0);
+    m_hSurface = VK_NULL_HANDLE;
+    m_pSurfaceWindow = platform::GetSurfaceWindow();
+    VkResult r = platform::CreateSurface(m_hInstance, m_hWnd, &m_hSurface);
+    m_bSurfaceLost = r != VK_SUCCESS;
+    if (m_bSurfaceLost)
+        m_hSurface = VK_NULL_HANDLE;
+    Log("Vulkan: new window surface: %s", VkResultName(r));
+}
+
 bool VulkanDevice::CreateSwapchain()
 {
+    if (!m_hSurface)
+        return false;
     VkSurfaceCapabilitiesKHR kCaps;
     VkResult r = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_hPhysical, m_hSurface, &kCaps);
     if (r != VK_SUCCESS)
@@ -1664,6 +1691,12 @@ bool VulkanDevice::CreateSwapchain()
     kInfo.imageUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     kInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
     kInfo.preTransform = kCaps.currentTransform;
+#ifdef __ANDROID__
+    // A phone's panel is portrait, so landscape reads as "rotate by 90": the compositor does it, as frames aren't drawn
+    // turned here. SwapchainStale: the suboptimal results that brings are expected.
+    if (kCaps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
+        kInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+#endif
     kInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     for (VkCompositeAlphaFlagBitsKHR e : {VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
                                           VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR, VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR})
@@ -1851,6 +1884,11 @@ HRESULT VulkanDevice::W_Present(const RECT*, const RECT*, HWND, const RGNDATA*)
     GetVSync(&uiVSyncSerial);
     if (uiVSyncSerial != m_uiVSyncSerial)
         m_bSwapchainDirty = true;
+    if (bVisible && (m_bSurfaceLost || platform::GetSurfaceWindow() != m_pSurfaceWindow))
+    {
+        vkDeviceWaitIdle(m_hDevice);
+        RecreateSurface();
+    }
     if (bVisible && (m_bSwapchainDirty || !m_hSwapchain || w != m_kSwapExtent.width || h != m_kSwapExtent.height))
     {
         static int s_iLogged;
@@ -1873,7 +1911,9 @@ HRESULT VulkanDevice::W_Present(const RECT*, const RECT*, HWND, const RGNDATA*)
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR)
     {
-        if (r != VK_ERROR_OUT_OF_DATE_KHR)
+        if (r == VK_ERROR_SURFACE_LOST_KHR)
+            m_bSurfaceLost = true;
+        else if (r != VK_ERROR_OUT_OF_DATE_KHR)
             ReportVkError("vkAcquireNextImageKHR", r, __FILE__, __LINE__);
         m_bSwapchainDirty = true;
         if (m_bBackBufferSingle)
@@ -2010,9 +2050,11 @@ HRESULT VulkanDevice::W_Present(const RECT*, const RECT*, HWND, const RGNDATA*)
     g_pWorkerStage = "present";
     r = vkQueuePresentKHR(m_hQueue, &kPresent);
     g_pWorkerStage = "recording";
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+    if (r == VK_ERROR_SURFACE_LOST_KHR)
+        m_bSurfaceLost = true;
+    if (SwapchainStale(r))
         m_bSwapchainDirty = true;
-    else if (r != VK_SUCCESS)
+    else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR && r != VK_ERROR_SURFACE_LOST_KHR)
         ReportVkError("vkQueuePresentKHR", r, __FILE__, __LINE__);
     m_iTicksPresent += Ticks() - tPresent;
     m_kProf.presentTicks += Ticks() - tQueuePresent;

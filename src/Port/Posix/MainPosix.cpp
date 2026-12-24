@@ -17,15 +17,19 @@
 #include <SDL.h>
 #include <SDL_main.h>   // main becomes SDL_main: SDL2main starts UIKit, then runs it
 #include "Port/iOS/IosPort.h"
+#elif defined(__ANDROID__)
+#include <SDL.h>
+#include <SDL_main.h>   // main becomes SDL_main, which SDL's activity calls on its own thread
+#include "Port/Android/AndroidPort.h"
 #endif
 void ExitTrace(const char* apText);   // Main.cpp
 
 int WinMain(HINSTANCE hInInstance, HINSTANCE hPrevInstance, LPSTR pCmdLine, int nCmdShow);
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || defined(__ANDROID__)
 // The first run's Oblivion.ini: Oblivion_default.ini with the app's preset.txt over it ("Section:Key=value" lines,
 // '#' comments), for a phone's GPU and memory. Later runs keep the player's settings.
-static void PrepareIosIni()
+static void PrepareMobileIni(const std::string& akAppFolder)
 {
     const char kIni[] = "My Games\\Oblivion\\Oblivion.ini";
     struct stat kStat;
@@ -44,7 +48,7 @@ static void PrepareIosIni()
         }
         fclose(pIn);
     }
-    FILE* f = fopen((port::ios::BundleFolder() + "/preset.txt").c_str(), "r");
+    FILE* f = fopen((akAppFolder + "/preset.txt").c_str(), "r");
     if (!f)
         return;
     char acLine[512];
@@ -59,6 +63,7 @@ static void PrepareIosIni()
         WritePrivateProfileStringA(acLine, pColon + 1, pEq + 1, kIni);
     }
     fclose(f);
+    port::FlushIniWrites();   // the file exists now, so no later start would write the preset
 }
 #endif
 
@@ -123,7 +128,19 @@ int main(int argc, char** argv)
             "app or in Finder.", 0);
         return 1;
     }
-    PrepareIosIni();
+    PrepareMobileIni(port::ios::BundleFolder());
+#elif defined(__ANDROID__)
+    // The app's folder on shared storage is the game folder, laid out as on iOS. SetupActivity.java has put the game's
+    // files there, or found them, before it starts this.
+    port::android::Start();
+    std::string kGame = port::android::GameFolder();
+    setenv("VIBLIVION_USER_DIR", kGame.c_str(), 0);
+    if (kGame.empty() || chdir(kGame.c_str()))
+    {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Oblivion", "The app's storage folder can't be opened.", 0);
+        return 1;
+    }
+    PrepareMobileIni(port::android::AppFolder());
 #elif !defined(__SWITCH__)
     // Started from Finder or a file manager the working folder is home: use the executable's if it holds Data.
     struct stat kStat;
@@ -193,6 +210,9 @@ int main(int argc, char** argv)
     rhi::ShutdownForExit();
 #ifdef __SWITCH__
     ExitTrace("threads and renderer down");
+#endif
+#ifdef __ANDROID__
+    port::FlushIniWrites();  // GameActivity ends the process without exit()
 #endif
     port::ShutdownPlatform();
 #ifdef __SWITCH__

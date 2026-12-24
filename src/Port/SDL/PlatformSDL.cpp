@@ -15,6 +15,9 @@
 #if TARGET_OS_IOS
 #include "Port/iOS/IosPort.h"
 #endif
+#ifdef __ANDROID__
+#include "Port/Android/AndroidPort.h"
+#endif
 #include <SDL_syswm.h>
 #include <SDL_vulkan.h>
 
@@ -125,6 +128,11 @@ namespace port
         // relative mouse, which would drag the cursor from where it was.
         SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 #endif
+#ifdef __ANDROID__
+        SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");  // as on iOS: no tilt pad, fingers stay fingers
+        SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+        SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
 #ifdef _WIN32
         // Real pixels under display scaling: unaware, Windows reports 1536x864 for a 1080p screen at 125%, which is no
         // display mode (fullscreen fails) and renders windowed at that size, stretched.
@@ -233,6 +241,9 @@ namespace port
 
     void SetWindowClientRect(SInt32 aiX, SInt32 aiY, UInt32 auiWidth, UInt32 auiHeight, bool abCentre)
     {
+#ifdef __ANDROID__
+        return;  // the window is the screen; SDL would take the asked size for the real one
+#endif
 #ifndef __SWITCH__
         SDL_SetWindowResizable(s_pWindow, SDL_TRUE);   // Present letterboxes the back buffer into any size
         if (SDL_GetWindowFlags(s_pWindow) & SDL_WINDOW_FULLSCREEN)
@@ -292,6 +303,9 @@ namespace port
 
     void FillUsableArea()
     {
+#ifdef __ANDROID__
+        return;
+#endif
 #ifndef __SWITCH__
         SDL_SetWindowResizable(s_pWindow, SDL_TRUE);
         if (SDL_GetWindowFlags(s_pWindow) & SDL_WINDOW_FULLSCREEN)
@@ -401,6 +415,9 @@ namespace port
         FlushIniWrites();   // the frame's ini writes, in one save
 #endif
         // One pump, then drain: SDL_PollEvent would pump again for every event.
+#ifdef __ANDROID__
+        android::UpdateTouchPad();
+#endif
 #if defined(_WIN32)
         if (GetCurrentThreadId() == s_uiWindowThread)   // the intro thread only drains the queued events
 #elif defined(__APPLE__)
@@ -558,6 +575,8 @@ namespace port
         s_bGlyphDirChecked = true;
 #ifdef __SWITCH__
         SDL_strlcpy(s_acGlyphDir, "romfs:/Glyphs/", sizeof(s_acGlyphDir));
+#elif defined(__ANDROID__)
+        SDL_snprintf(s_acGlyphDir, sizeof(s_acGlyphDir), "%s/Glyphs/", android::AppFolder().c_str());
 #else
         char* pBase = SDL_GetBasePath();
         if (!pBase)

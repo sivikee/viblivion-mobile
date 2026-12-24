@@ -414,6 +414,8 @@ void VulkanDevice::StagingTrim()
     }
 }
 
+static void EncodeBGRA8ToBC(D3DFORMAT eFmt, const uint8_t* pBGRA, uint32_t uiW, uint32_t uiH, uint8_t* pDst);
+
 void VulkanDevice::UploadSub(TexStorage& s, uint32_t uiSub, const uint8_t* pData, uint32_t uiPitch)
 {
     UploadPart k = {uiSub, pData, uiPitch};
@@ -510,6 +512,11 @@ void VulkanDevice::W_CopyStaging(TexStorage& s, const StagingSlice& kSlice, cons
                                                                                               : VK_IMAGE_ASPECT_DEPTH_BIT),
                                   uiLevel, uiFace, 1};
             c.imageExtent = {s.LevelWidth(uiLevel), s.LevelHeight(uiLevel), s.LevelDepth(uiLevel)};
+            if (s.fmt->conversion == FormatConversion::BCToBGRA8)  // decoded as whole blocks
+            {
+                c.bufferRowLength = (c.imageExtent.width + 3) & ~3u;
+                c.bufferImageHeight = (c.imageExtent.height + 3) & ~3u;
+            }
             if (n == 64)
                 FlushCopies();
         }
@@ -692,6 +699,19 @@ void VulkanDevice::W_ReadbackSub(TexStorage& s, uint32_t uiSub, uint8_t* pDst, u
     Transition(hCmd, s.img, eOld);
     FlushAndWait();
     vmaInvalidateAllocation(m_hAllocator, kBuf.alloc, 0, VK_WHOLE_SIZE);
+    if (f.conversion == FormatConversion::BCToBGRA8)  // the copy above is tight rows of pixels
+    {
+        std::vector<uint8_t> kBlocks((size_t)FormatPitch(f, w) * uiRows);
+        for (uint32_t z = 0; z < d; z++)
+        {
+            EncodeBGRA8ToBC(s.d3dFormat, kBuf.mapped + (size_t)z * w * h * 4, w, h, kBlocks.data());
+            for (uint32_t y = 0; y < uiRows; y++)
+                memcpy(pDst + ((size_t)z * uiRows + y) * uiPitch, kBlocks.data() + (size_t)y * FormatPitch(f, w),
+                       std::min(uiPitch, FormatPitch(f, w)));
+        }
+        DestroyBuffer(kBuf);
+        return;
+    }
     uint32_t uiBytes = std::min(uiPitch, std::min(uiVkPitch, FormatPitch(f, w)));
     for (uint32_t z = 0; z < d; z++)
         for (uint32_t y = 0; y < uiRows; y++)
@@ -1501,10 +1521,6 @@ HRESULT VulkanDevice::GetImageInfoFromFileInMemory(const void* pSrcData, UINT Sr
 
 // ---- 1-mip DDS mipmap generation (D3DXCreateTextureFromFileInMemory MipLevels=D3DX_DEFAULT parity) ----------------
 
-static inline uint8_t Expand5(uint32_t v) { return (uint8_t)((v << 3) | (v >> 2)); }
-
-static inline uint8_t Expand6(uint32_t v) { return (uint8_t)((v << 2) | (v >> 4)); }
-
 static inline uint16_t PackBGR565(const int bgr[3])
 {
     const uint32_t b = (uint32_t)(bgr[0] * 31 + 127) / 255u;
@@ -1513,51 +1529,13 @@ static inline uint16_t PackBGR565(const int bgr[3])
     return (uint16_t)(b | (g << 5) | (r << 11));
 }
 
-static void DecodeBCColorBlock(const uint8_t* pBlk, bool bForce4Color, uint8_t aOut[16][4])
-{
-    const uint16_t c0 = (uint16_t)(pBlk[0] | (pBlk[1] << 8));
-    const uint16_t c1 = (uint16_t)(pBlk[2] | (pBlk[3] << 8));
-    const uint32_t uiBits =
-        (uint32_t)pBlk[4] | ((uint32_t)pBlk[5] << 8) | ((uint32_t)pBlk[6] << 16) | ((uint32_t)pBlk[7] << 24);
-    uint8_t col[4][4];
-    col[0][0] = Expand5(c0 & 0x1Fu);
-    col[0][1] = Expand6((c0 >> 5) & 0x3Fu);
-    col[0][2] = Expand5((c0 >> 11) & 0x1Fu);
-    col[0][3] = 255;
-    col[1][0] = Expand5(c1 & 0x1Fu);
-    col[1][1] = Expand6((c1 >> 5) & 0x3Fu);
-    col[1][2] = Expand5((c1 >> 11) & 0x1Fu);
-    col[1][3] = 255;
-    if (bForce4Color || c0 > c1)
-    {
-        for (int ch = 0; ch < 3; ch++)
-        {
-            col[2][ch] = (uint8_t)((2u * col[0][ch] + col[1][ch] + 1u) / 3u);
-            col[3][ch] = (uint8_t)((col[0][ch] + 2u * col[1][ch] + 1u) / 3u);
-        }
-        col[2][3] = col[3][3] = 255;
-    }
-    else
-    {
-        for (int ch = 0; ch < 3; ch++)
-            col[2][ch] = (uint8_t)((col[0][ch] + col[1][ch]) >> 1);
-        col[2][3] = 255;
-        col[3][0] = col[3][1] = col[3][2] = col[3][3] = 0;
-    }
-    for (int i = 0; i < 16; i++)
-        memcpy(aOut[i], col[(uiBits >> (i * 2)) & 3u], 4);
-}
-
 static bool DecodeBCToBGRA8(D3DFORMAT eFmt, const uint8_t* pSrc, uint32_t uiW, uint32_t uiH, std::vector<uint8_t>& kDst)
 {
-    const bool bBC1 = (eFmt == D3DFMT_DXT1);
-    const bool bBC2 = (eFmt == D3DFMT_DXT2 || eFmt == D3DFMT_DXT3);
-    const bool bBC3 = (eFmt == D3DFMT_DXT4 || eFmt == D3DFMT_DXT5);
-    if (!bBC1 && !bBC2 && !bBC3)
+    if (eFmt != D3DFMT_DXT1 && eFmt != D3DFMT_DXT2 && eFmt != D3DFMT_DXT3 && eFmt != D3DFMT_DXT4 && eFmt != D3DFMT_DXT5)
         return false;
     const uint32_t uiBW = (uiW + 3u) / 4u;
     const uint32_t uiBH = (uiH + 3u) / 4u;
-    const uint32_t uiBlkBytes = bBC1 ? 8u : 16u;
+    const uint32_t uiBlkBytes = eFmt == D3DFMT_DXT1 ? 8u : 16u;
     kDst.resize((size_t)uiW * uiH * 4u);
     for (uint32_t by = 0; by < uiBH; by++)
     {
@@ -1565,43 +1543,7 @@ static bool DecodeBCToBGRA8(D3DFORMAT eFmt, const uint8_t* pSrc, uint32_t uiW, u
         {
             const uint8_t* pBlk = pSrc + ((size_t)by * uiBW + bx) * uiBlkBytes;
             uint8_t aPix[16][4];
-            if (bBC1)
-            {
-                DecodeBCColorBlock(pBlk, false, aPix);
-            }
-            else if (bBC2)
-            {
-                DecodeBCColorBlock(pBlk + 8, true, aPix);
-                for (int i = 0; i < 16; i++)
-                {
-                    uint8_t n = (pBlk[i >> 1] >> ((i & 1) * 4)) & 0xFu;
-                    aPix[i][3] = (uint8_t)((n << 4) | n);
-                }
-            }
-            else
-            {
-                DecodeBCColorBlock(pBlk + 8, true, aPix);
-                uint8_t aPal[8];
-                aPal[0] = pBlk[0];
-                aPal[1] = pBlk[1];
-                if (aPal[0] > aPal[1])
-                {
-                    for (int k = 1; k <= 6; k++)
-                        aPal[k + 1] = (uint8_t)(((7 - k) * aPal[0] + k * aPal[1] + 3) / 7);
-                }
-                else
-                {
-                    for (int k = 1; k <= 4; k++)
-                        aPal[k + 1] = (uint8_t)(((5 - k) * aPal[0] + k * aPal[1] + 2) / 5);
-                    aPal[6] = 0;
-                    aPal[7] = 255;
-                }
-                uint64_t uiIdx = 0;
-                for (int b = 0; b < 6; b++)
-                    uiIdx |= (uint64_t)pBlk[2 + b] << (b * 8);
-                for (int i = 0; i < 16; i++)
-                    aPix[i][3] = aPal[(uiIdx >> (i * 3)) & 7u];
-            }
+            DecodeBCBlock(eFmt, pBlk, aPix);
             for (uint32_t py = 0; py < 4u && by * 4u + py < uiH; py++)
             {
                 uint8_t* pRow = kDst.data() + (((size_t)by * 4u + py) * uiW + (size_t)bx * 4u) * 4u;
@@ -2794,6 +2736,12 @@ void VulkanDevice::DropTrimmed(VkShaderModule hNoClip)
 
 bool VulkanDevice::CompileModule(const std::string& glsl, bool bPixel, const char* pName, ShaderModule& kOut, bool bCount)
 {
+    if (!m_bClipDistance && !bPixel)
+    {
+        std::string kStripped = glsl;
+        if (StripClip(kStripped))
+            return CompileModule(kStripped, false, pName, kOut, bCount);
+    }
     std::vector<uint32_t> kSpirv;
     std::string kLog;
     int64_t tCompile = Ticks();

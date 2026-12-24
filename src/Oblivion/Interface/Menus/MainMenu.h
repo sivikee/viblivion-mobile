@@ -108,6 +108,10 @@ public:
     // Name src: OR PDB.
     // FUNCTION PC1.2.1 0x005B5D60 XB1.2.1 0x8232AC48 PC1.2 0x005B5B70 PC1.1 0x005A7CC0 PC1.0 0x005A7FC0 XB1.0 ?.
     static void ConfirmLoadGame();
+#ifdef VIBLIVION_SAVE_SYNC
+    // Saves came in (LoadgameMenu::RefreshSaves): Continue, for a player who had none here.
+    static void RefreshSaves();
+#endif
 };
 
 // Whether every required tile was found.

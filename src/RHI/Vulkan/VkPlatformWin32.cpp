@@ -27,6 +27,8 @@ VkResult CreateSurface(VkInstance hInstance, void* pNativeWindow, VkSurfaceKHR* 
     return vkCreateWin32SurfaceKHR(hInstance, &kInfo, 0, pSurface);
 }
 
+void* GetSurfaceWindow() { return 0; }
+
 bool GetWindowClientSize(void* pNativeWindow, uint32_t& uiWidth, uint32_t& uiHeight)
 {
     RECT kRect;

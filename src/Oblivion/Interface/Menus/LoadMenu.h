@@ -113,6 +113,11 @@ public:
     // Name src: OR PDB.
     // FUNCTION PC1.2.1 0x005AECA0 XB1.2.1 0x8231F178 PC1.2 0x005AEBF0 PC1.1 0x005A0C10 PC1.0 0x005A0DF0 XB1.0 ?.
     static void ConfirmDeleteGame();
+#ifdef VIBLIVION_SAVE_SYNC
+    // Sync saves brought in saves: shows them in whichever menu lists them. False: not now (a question about a save is
+    // open, or one is loading), ask again.
+    static bool RefreshSaves();
+#endif
 #ifdef XENON
     // Rebuilds the list after a storage-device change. Name src: OR PDB
     // Name src: OR PDB.

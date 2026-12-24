@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="files" android:shortcutShortLabel="@string/add_files" android:icon="@mipmap/icon">
+        <intent android:action="io.github.viblivion.ADD_FILES" android:targetPackage="io.github.viblivion"
+            android:targetClass="io.github.viblivion.SetupActivity" />
+    </shortcut>
+</shortcuts>

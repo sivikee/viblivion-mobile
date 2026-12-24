@@ -22,6 +22,9 @@ PFN_vkGetInstanceProcAddr GetLoader();
 void GetSurfaceInstanceExtensions(std::vector<const char*>& kOut);
 // Creates a surface for the engine's native window handle (an HWND; ignored by the SDL build).
 VkResult CreateSurface(VkInstance hInstance, void* pNativeWindow, VkSurfaceKHR* pSurface);
+// The native window a surface is made on now: Android's goes when the app leaves the screen and a new one comes with it
+// (null in between). Null elsewhere, where a window keeps its surface.
+void* GetSurfaceWindow();
 // Client-area size of the window in pixels; false if the window is gone or minimised to 0x0.
 bool GetWindowClientSize(void* pNativeWindow, uint32_t& uiWidth, uint32_t& uiHeight);
 // D3D9 fullscreen without exclusive mode: a borderless window covering its monitor (Present scales the back buffer).

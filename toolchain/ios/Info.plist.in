@@ -78,6 +78,12 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sync saves finds your computer on this network and copies your saves to and from it.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_viblivion-save._tcp</string>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

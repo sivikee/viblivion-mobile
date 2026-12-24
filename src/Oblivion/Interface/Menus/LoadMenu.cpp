@@ -548,6 +548,27 @@ void LoadgameMenu::UpdateList()
     }
 }
 
+#ifdef VIBLIVION_SAVE_SYNC
+bool LoadgameMenu::RefreshSaves()
+{
+    // The open question and the list's rows point into the list of saves.
+    if (Tile::GetMenuByClass(Interface::eMessageMenu) || pSaveLoadGame->GetBusy())
+        return false;
+    Tile* pLoadTile = Tile::GetMenuByClass(Interface::eLoadMenu);
+    LoadgameMenu* pLoad = pLoadTile ? (LoadgameMenu*)pLoadTile->GetMenu() : 0;
+    if (pLoad && pLoad->bBusy)
+        return false;
+    Tile* pSaveTile = Tile::GetMenuByClass(Interface::eSaveMenu);
+    SaveMenu* pSave = pSaveTile ? (SaveMenu*)pSaveTile->GetMenu() : 0;
+    if (pLoad)
+        pLoad->UpdateList();
+    else if (pSave)
+        pSave->UpdateList(true);
+    MainMenu::RefreshSaves();
+    return true;
+}
+#endif
+
 // Keep constructor string cleanup nonthrowing.
 
 // FUNCTION PC1.2.1 0x005AE450 XB1.2.1 ? PC1.2 0x005AE3A0 PC1.1 0x005A0510 PC1.0 0x005A06F0 XB1.0 ?.

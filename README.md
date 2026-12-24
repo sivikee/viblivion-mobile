@@ -3,8 +3,8 @@
 [![Download](https://img.shields.io/github/v/release/sivikee/viblivion-mobile?style=for-the-badge&label=Download&color=6E6E73)](https://github.com/sivikee/viblivion-mobile/releases/latest/)
 
 A fork of [viblivion](https://github.com/new-coke/viblivion) by [new-coke](https://github.com/new-coke), the native
-64-bit port of The Elder Scrolls IV: Oblivion (1.2.0416), with continued support for iPhone and iPad. Android is
-planned next. It follows viblivion's releases, so every fix there comes here too.
+64-bit port of The Elder Scrolls IV: Oblivion (1.2.0416), with continued support for iPhone, iPad and Android. It
+follows viblivion's releases, so every fix there comes here too.
 
 viblivion is built on [tes4decomp-public](https://github.com/SurDno/tes4decomp-public) by
 [SurDno](https://github.com/SurDno). All decompilation credit goes to that project.
@@ -27,9 +27,31 @@ included.
 - **Issues** with the mobile port go [here](https://github.com/sivikee/viblivion-mobile/issues). For problems that
   happen on desktop too, report them to [viblivion](https://github.com/new-coke/viblivion/issues).
 
+## Sync saves
+
+With [ViblivionEverywhere](https://github.com/sivikee/ViblivionEverywhere) open on your Windows, macOS or Linux computer
+and both on the same Wi-Fi, tap **Sync saves** in the main or pause menu. The first time, allow the device on the computer
+(both show the same code). The newest copy of each save wins, nothing is deleted, and replaced saves are kept in
+`SaveSyncBackup`. iOS asks once whether Oblivion may use the local network: allow it. If the computer isn't found, put a
+line `server 192.168.1.10` (its address) in `SaveSync.txt` in the game's folder.
+
 ## Android
 
-Planned.
+New, and still to be proven on real phones: please report how yours does.
+
+- **Needs** a 64-bit (arm64) device with Android 10 or newer and a recent graphics driver: Vulkan 1.2 with dynamic
+  rendering, synchronization2, extended dynamic state 1 and 2 and push descriptors. Without them the app says so at start.
+  GPUs that can't read the game's DXT textures (most Mali) get them decoded, which takes 4 to 8 times the memory.
+- **Install** the .apk from [Releases](https://github.com/sivikee/viblivion-mobile/releases), or build it (below). It holds
+  no game files. Copy your Oblivion folder to the device, start the app and choose that folder: the app makes its own
+  copy. Or copy `Data` and `Oblivion_default.ini` over USB into `Android/data/io.github.viblivion/files`.
+- **Mods:** hold the app's icon and choose **Add game files** to add a folder with a `Data` folder in it.
+- **Saves**, Oblivion.ini and Plugins.txt are in that same folder, under `My Games/Oblivion` and `Local/Oblivion`.
+  Uninstalling asks whether to keep the app's data.
+- **Controls:** the iOS version's touch controls, and any controller Android knows. Back is the menus' Back, and opens the
+  pause menu in play.
+- **Problems:** `viblivion.log` and `RHI.log` in that folder say what happened.
+- **Building:** `toolchain/android/build.sh`, with the Android SDK and NDK, a JDK (17 or newer), CMake, Ninja and Python 3.
 
 The rest of this page is viblivion's own README.
 
