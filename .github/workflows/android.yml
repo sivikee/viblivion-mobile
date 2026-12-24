@@ -10,7 +10,7 @@ on:
     branches: [mobile]
     tags: ['android-v*']
   pull_request:
-    paths: ['toolchain/android/**', 'src/Port/Android/**', '.github/workflows/android.yml']
+    paths: ['toolchain/android/**', 'src/Port/Android/**', 'src/Port/Mobile/**', '.github/workflows/android.yml']
   workflow_dispatch:
 
 permissions:

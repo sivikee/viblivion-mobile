@@ -42,8 +42,11 @@ New, and still to be proven on real phones: please report how yours does.
 - **Needs** a 64-bit (arm64) device with Android 10 or newer and a recent graphics driver: Vulkan 1.2 with dynamic
   rendering, synchronization2, extended dynamic state 1 and 2 and push descriptors. Without them the app says so at start.
   GPUs that can't read the game's DXT textures (most Mali) get them decoded, which takes 4 to 8 times the memory.
-- **Install** the .apk from [Releases](https://github.com/sivikee/viblivion-mobile/releases), or build it (below). It holds
-  no game files. Copy your Oblivion folder to the device, start the app and choose that folder: the app makes its own
+- **Get the .apk:** there's no Android release yet. Every change is built on GitHub: open the newest green run of the
+  [android workflow](https://github.com/sivikee/viblivion-mobile/actions/workflows/android.yml) and download
+  `viblivion-android` (needs a GitHub account), or build it yourself (below). These test builds each have their own
+  signature, so Android won't install one over another: uninstall the old one first, and keep the app's data when asked.
+- **Install** the .apk; it holds no game files. Copy your Oblivion folder to the device, start the app and choose that folder: the app makes its own
   copy. Or copy `Data` and `Oblivion_default.ini` over USB into `Android/data/io.github.viblivion/files`.
 - **Mods:** hold the app's icon and choose **Add game files** to add a folder with a `Data` folder in it.
 - **Saves**, Oblivion.ini and Plugins.txt are in that same folder, under `My Games/Oblivion` and `Local/Oblivion`.
