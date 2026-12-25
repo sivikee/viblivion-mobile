@@ -13,7 +13,7 @@ BUILD="${1:-$ROOT/build/android}"
 OUT="${2:-$BUILD/Oblivion.apk}"
 DEPS="${ANDROID_DEPS:-$ROOT/build/android-deps}"
 VERSION="${ANDROID_VERSION:-0.1.0}"
-TARGET=33   # SDL 2.30's USB controller code throws from 34 on
+TARGET=36   # Play Protect refuses to install apps made for much older versions than the device's
 [ -f "$BUILD/libmain.so" ] || { echo "package.sh: no $BUILD/libmain.so" >&2; exit 1; }
 [ -n "${JAVA_HOME:-}" ] && PATH="$JAVA_HOME/bin:$PATH"
 java -version >/dev/null 2>&1 || { echo "package.sh: no Java: set JAVA_HOME to a JDK, 17 or newer" >&2; exit 1; }

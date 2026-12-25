@@ -34,23 +34,24 @@ public class SetupActivity extends Activity {
     private static final String ADD_FILES = "io.github.viblivion.ADD_FILES";
     private static final int PICK = 1;
 
-    /** One file to copy: where it is and its path in the game folder. */
+    /** One file to copy: where it is, its path in the game folder, and its date, which is a plugin's place in the load order. */
     private static final class Item {
         final Uri uri;
         final String path;
-        final long size;
+        final long size, date;
 
-        Item(Uri uri, String path, long size) {
+        Item(Uri uri, String path, long size, long date) {
             this.uri = uri;
             this.path = path;
             this.size = size;
+            this.date = date;
         }
     }
 
     private static final class Entry {
         String id, name;
         boolean folder;
-        long size;
+        long size, date;
     }
 
     private TextView mText;
@@ -266,7 +267,7 @@ public class SetupActivity extends Activity {
         List<Entry> entries = new ArrayList<>();
         ContentResolver resolver = getContentResolver();
         String[] columns = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE,
-            Document.COLUMN_SIZE};
+            Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
         try (Cursor c = resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), columns, null, null, null)) {
             if (c == null) {
                 throw new IOException("The folder can't be read.");
@@ -277,6 +278,7 @@ public class SetupActivity extends Activity {
                 e.name = c.getString(1);
                 e.folder = Document.MIME_TYPE_DIR.equals(c.getString(2));
                 e.size = c.isNull(3) ? -1 : c.getLong(3);
+                e.date = c.isNull(4) ? 0 : c.getLong(4);
                 if (e.name != null && !e.name.contains("/") && !e.name.equals(".") && !e.name.equals("..")) {
                     entries.add(e);
                 }
@@ -293,7 +295,8 @@ public class SetupActivity extends Activity {
             if (e.folder) {
                 collect(tree, e.id, path + "/" + e.name, items);
             } else {
-                items.add(new Item(DocumentsContract.buildDocumentUriUsingTree(tree, e.id), path + "/" + e.name, e.size));
+                items.add(new Item(DocumentsContract.buildDocumentUriUsingTree(tree, e.id), path + "/" + e.name, e.size,
+                    e.date));
             }
         }
     }
@@ -308,7 +311,8 @@ public class SetupActivity extends Activity {
                 collect(tree, e.id, "Data", items);
                 data = true;
             } else if (e.name.equalsIgnoreCase("Oblivion_default.ini")) {
-                items.add(new Item(DocumentsContract.buildDocumentUriUsingTree(tree, e.id), "Oblivion_default.ini", e.size));
+                items.add(new Item(DocumentsContract.buildDocumentUriUsingTree(tree, e.id), "Oblivion_default.ini", e.size,
+                    e.date));
             } else if (e.name.equalsIgnoreCase("Oblivion.esm")) {
                 isData = true;
             }
@@ -366,6 +370,9 @@ public class SetupActivity extends Activity {
             if (i.size >= 0 && part.length() != i.size) {
                 part.delete();
                 throw new IOException(i.path + " came out short; try again.");
+            }
+            if (i.date > 0) {
+                part.setLastModified(i.date);
             }
             if (!part.renameTo(to)) {
                 throw new IOException("Can't write " + to);

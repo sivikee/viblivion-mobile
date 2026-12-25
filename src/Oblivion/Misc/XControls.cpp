@@ -536,7 +536,8 @@ void Controls::PollPads()
             }
         }
     }
-    bool bKeysUsed = abs(mouseState[0].lX) + abs(mouseState[0].lY) > 3 || mouseState[0].lZ;
+    // A touch is the mouse from the moment it lands, or the first tap in a menu the pad opened would be lost.
+    bool bKeysUsed = abs(mouseState[0].lX) + abs(mouseState[0].lY) > 3 || mouseState[0].lZ || port::InputTouching();
     for (SInt32 i = 0; i < 8 && !bKeysUsed; i++)
         bKeysUsed = (mouseState[0].rgbButtons[i] & 0x80) && !(mouseState[1].rgbButtons[i] & 0x80);
     for (SInt32 i = 0; i < 256 && !bKeysUsed; i++)

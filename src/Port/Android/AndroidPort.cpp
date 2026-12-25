@@ -67,7 +67,7 @@ void* LogThread(void* apFd)
 {
     const int iIn = (int)(intptr_t)apFd;
     const int iLog =
-        open((port::android::GameFolder() + "/viblivion.log").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        open((port::android::GameFolder() + "/viblivion.log").c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     char acLine[1024];
     size_t uiLen = 0;
     for (ssize_t n; (n = read(iIn, acLine + uiLen, sizeof(acLine) - 1 - uiLen)) > 0;)

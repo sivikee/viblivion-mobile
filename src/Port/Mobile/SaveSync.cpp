@@ -591,8 +591,8 @@ void Compare(const Saves& akFrom, const Saves& akTo, std::vector<std::string>& a
 void MakeFolders(const std::string& akPath)
 {
     for (size_t i = akPath.find('/', 1); i != std::string::npos; i = akPath.find('/', i + 1))
-        mkdir(akPath.substr(0, i).c_str(), 0755);
-    mkdir(akPath.c_str(), 0755);
+        mkdir(akPath.substr(0, i).c_str(), 0777);
+    mkdir(akPath.c_str(), 0777);
 }
 
 bool ReadFile(const std::string& akPath, std::string& arData)
