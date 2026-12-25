@@ -1258,7 +1258,8 @@ NiDX9Renderer* Renderer::Init(HWND ahWnd, HINSTANCE ahInstance)
     Renderer::iScreenHeight = Renderer::iINIScreenHeight.uValue.i;
 #ifdef VIBLIVION
     Renderer::ValidateStartupSize();
-    if (Renderer::ValidateSettings(false))   // no exclusive mode to match: any size renders
+    bool bValid = Renderer::ValidateSettings(false);   // no exclusive mode to match: any size renders
+    if (bValid)
 #else
     if (Renderer::ValidateSettings(true))
 #endif
@@ -1346,6 +1347,8 @@ NiDX9Renderer* Renderer::Init(HWND ahWnd, HINSTANCE ahInstance)
 #endif
     }
 #ifdef VIBLIVION
+    else if (!bValid)
+        rhi::Log("Renderer: %s", Renderer::QReason());   // the message box says it too
     else if (*NiDX9RendererCreateError())
     {
         // Gamebryo's own reason (a mode, format or caps check failed before any device was asked for).

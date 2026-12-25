@@ -147,6 +147,8 @@ namespace port
     bool InputTakeTouchCursor(float& afX, float& afY);
     // Whether a tap came in the last 300 ms (a movie skips on it); taking it clears it.
     bool InputTakeTap();
+    // A finger is on the game's view, or its click is still to come.
+    bool InputTouching();
     // The engine's state, set each frame: true while a menu, a loading screen or a movie has the screen (the
     // on-screen controls show only in play).
     void InputSetMenuMode(bool abMenu);

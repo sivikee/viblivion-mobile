@@ -248,7 +248,7 @@ namespace port
     int MakeDirectory(const char* apPath)
     {
         const char* p = ResolvePathTemp(apPath);
-        int r = mkdir(p, 0755);
+        int r = mkdir(p, 0777);
         if (!r)
             CacheUpdate(p, true);
         return r;
@@ -328,7 +328,7 @@ HANDLE CreateFileA(LPCSTR lpFileName, DWORD dwDesiredAccess, DWORD, LPSECURITY_A
     default: break;
     }
     bool bExisted = !access(p, F_OK);
-    int fd = open(p, iFlags | O_CLOEXEC, 0644);
+    int fd = open(p, iFlags | O_CLOEXEC, 0666);
     if (fd < 0)
     {
         port::SetErrorFromErrno(errno);
@@ -792,7 +792,7 @@ int _findclose(intptr_t handle) { return FindClose((HANDLE)handle) ? 0 : -1; }
 BOOL CreateDirectoryA(LPCSTR lpPathName, LPSECURITY_ATTRIBUTES)
 {
     const char* p = port::ResolvePathTemp(lpPathName);
-    if (mkdir(p, 0755))
+    if (mkdir(p, 0777))
     {
         port::SetErrorFromErrno(errno);
         return FALSE;
@@ -834,7 +834,7 @@ BOOL CopyFileA(LPCSTR lpExistingFileName, LPCSTR lpNewFileName, BOOL bFailIfExis
         port::SetErrorFromErrno(errno);
         return FALSE;
     }
-    int out = open(kTo.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (bFailIfExists ? O_EXCL : O_TRUNC), 0644);
+    int out = open(kTo.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (bFailIfExists ? O_EXCL : O_TRUNC), 0666);
     if (out < 0)
     {
         port::SetErrorFromErrno(errno);
@@ -953,7 +953,7 @@ UINT GetTempFileNameA(LPCSTR lpPathName, LPCSTR lpPrefixString, UINT uUnique, LP
     sprintf(lpTempFileName, "%s/%.3s%04X.tmp", port::ResolvePathTemp(lpPathName), lpPrefixString, u);
     if (!uUnique)
     {
-        int fd = open(lpTempFileName, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+        int fd = open(lpTempFileName, O_CREAT | O_WRONLY | O_CLOEXEC, 0666);
         if (fd >= 0)
             close(fd);
     }
@@ -1113,7 +1113,7 @@ static void MakePath(const std::string& p)
 {
     for (size_t i = 1; i <= p.size(); ++i)
         if (i == p.size() || p[i] == '/')
-            mkdir(p.substr(0, i).c_str(), 0755);
+            mkdir(p.substr(0, i).c_str(), 0777);
 }
 
 static bool IsDirectory(const std::string& p)

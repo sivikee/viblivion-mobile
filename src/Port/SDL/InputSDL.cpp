@@ -70,6 +70,10 @@ namespace port
     static SDL_FingerID s_iFinger = -1;
     static float s_fTouchX, s_fTouchY, s_fTouchStartY, s_fScrollRest;
     static bool s_bTouchCursor, s_bTouchDragged;
+    // A tap clicks once the menus have had the cursor under it this many polls: they click what they last saw.
+    static const UInt32 kTapPolls = 4;
+    static UInt32 s_uiTouchPolls;
+    static bool s_bTapPending;
     static UInt32 s_uiTapTicks;
     static bool s_bMenuMode = true;   // menus and movies come first
 
@@ -149,6 +153,7 @@ namespace port
             s_fScrollRest = 0.0f;
             s_bTouchCursor = true;
             s_bTouchDragged = false;
+            s_uiTouchPolls = 0;
             break;
         case SDL_FINGERMOTION:
             if (e.tfinger.fingerId != s_iFinger)
@@ -180,7 +185,7 @@ namespace port
             s_iFinger = -1;
             if (!s_bTouchDragged)
             {
-                s_uiButtonLatch |= SDL_BUTTON(SDL_BUTTON_LEFT);   // down for one poll, up on the next: a click
+                s_bTapPending = true;
                 s_uiTapTicks = SDL_GetTicks();
                 if (!s_uiTapTicks)
                     s_uiTapTicks = 1;
@@ -198,6 +203,8 @@ namespace port
         afY = s_fTouchY;
         return true;
     }
+
+    bool InputTouching() { return s_iFinger != -1 || s_bTapPending; }
 
     bool InputTakeTap()
     {
@@ -296,6 +303,13 @@ namespace port
         SInt32 iWheel = s_iWheel;
         s_uiButtonLatch = 0;
         s_iWheel = 0;
+        if (s_uiTouchPolls < kTapPolls)
+            ++s_uiTouchPolls;
+        else if (s_bTapPending)
+        {
+            s_bTapPending = false;
+            uiButtons |= SDL_BUTTON(SDL_BUTTON_LEFT);  // down for one poll, up on the next: a click
+        }
         if (s_bHarnessLeft)
             akState.aucButtons[0] = 0x80;
         if (!IsWindowActive())

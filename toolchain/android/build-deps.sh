@@ -86,6 +86,14 @@ cp -R "$W/install/include" "$DEST/include"
 cp "$W/install/lib/libSDL2.so" "$W/install/lib/libopenal.a" "$W/install/lib/libavformat.a" \
     "$W/install/lib/libavcodec.a" "$W/install/lib/libavutil.a" "$W/install/lib/libswscale.a" "$DEST/lib/"
 cp -R "$W/SDL2-$SDL_VER/android-project/app/src/main/java" "$DEST/java"
+# From target SDK 34 on, a receiver has to say whether other apps may send to it, or registering it throws. Bluetooth's
+# broadcasts come from another app; the USB ones from the system and this app.
+HID=$DEST/java/org/libsdl/app/HIDDeviceManager.java
+sed -e 's/registerReceiver(mUsbBroadcast, filter)/registerReceiver(mUsbBroadcast, filter, Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_NOT_EXPORTED : 0)/' \
+    -e 's/registerReceiver(mBluetoothBroadcast, filter)/registerReceiver(mBluetoothBroadcast, filter, Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0)/' \
+    "$HID" >"$W/hid.java"
+[ "$(grep -c 'registerReceiver(.*EXPORTED : 0)' "$W/hid.java")" = 2 ] || { echo "build-deps.sh: SDL's receivers changed" >&2; exit 1; }
+mv "$W/hid.java" "$HID"
 # One archive of glslang's.
 {
     echo "CREATE $DEST/lib/libglslang-all.a"

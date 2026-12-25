@@ -9,11 +9,13 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />   <!-- Sync saves, with a computer on the local network -->
     <!-- Pointer tagging off: the engine keeps flags in pointers' spare bits and compares them as numbers.
-         hasFragileUserData: uninstalling asks whether to keep the saves and the game's files. -->
+         hasFragileUserData: uninstalling asks whether to keep the saves and the game's files.
+         enableOnBackInvokedCallback off: Back goes on arriving as a key, which GameActivity hands to the game. -->
     <application android:label="Oblivion" android:icon="@mipmap/icon" android:theme="@style/App"
         android:isGame="true" android:appCategory="game" android:hardwareAccelerated="true"
         android:allowBackup="false" android:hasFragileUserData="true" android:largeHeap="true"
-        android:extractNativeLibs="false" android:allowNativeHeapPointerTagging="false">
+        android:extractNativeLibs="false" android:allowNativeHeapPointerTagging="false"
+        android:enableOnBackInvokedCallback="false">
         <activity android:name=".SetupActivity" android:exported="true" android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">

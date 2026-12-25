@@ -341,7 +341,7 @@ final class TouchControls extends View implements Choreographer.FrameCallback, I
         mStickPointer = NONE;
         nativeAxis(LEFT_X, 0);
         nativeAxis(LEFT_Y, 0);
-        invalidate();
+        place();   // back to where it rests
     }
 
     private void releaseLook() {

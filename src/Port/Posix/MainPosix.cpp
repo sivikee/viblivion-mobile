@@ -7,7 +7,9 @@
 #include "RHI/RHI.h"
 #include "Port/Switch/SwitchPort.h"
 #include <string>
+#include <dirent.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -35,8 +37,8 @@ static void PrepareMobileIni(const std::string& akAppFolder)
     struct stat kStat;
     if (!stat("My Games/Oblivion/Oblivion.ini", &kStat))
         return;
-    mkdir("My Games", 0755);
-    mkdir("My Games/Oblivion", 0755);
+    mkdir("My Games", 0777);
+    mkdir("My Games/Oblivion", 0777);
     if (FILE* pIn = fopen("Oblivion_default.ini", "rb"))
     {
         if (FILE* pOut = fopen("My Games/Oblivion/Oblivion.ini", "wb"))
@@ -64,6 +66,45 @@ static void PrepareMobileIni(const std::string& akAppFolder)
     }
     fclose(f);
     port::FlushIniWrites();   // the file exists now, so no later start would write the preset
+}
+
+// Without a Plugins.txt the game loads Oblivion.esm alone. An installer writes one on a computer; here the first start
+// does, with the DLCs that are in Data. Mods stay off until they're turned on in Data Files.
+static void PreparePlugins()
+{
+    static const char* const kNames[] = {"Oblivion.esm",
+                                         "DLCShiveringIsles.esp",
+                                         "DLCBattlehornCastle.esp",
+                                         "DLCFrostcrag.esp",
+                                         "DLCHorseArmor.esp",
+                                         "DLCMehrunesRazor.esp",
+                                         "DLCOrrery.esp",
+                                         "DLCSpellTomes.esp",
+                                         "DLCThievesDen.esp",
+                                         "DLCVileLair.esp",
+                                         "Knights.esp"};
+    const char kList[] = "Local/Oblivion/Plugins.txt";
+    struct stat kStat;
+    if (!stat(kList, &kStat))
+        return;
+    std::string kFound[sizeof(kNames) / sizeof(kNames[0])];
+    DIR* pData = opendir("Data");
+    if (!pData)
+        return;
+    while (dirent* pEntry = readdir(pData))
+        for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++)
+            if (!strcasecmp(pEntry->d_name, kNames[i]))
+                kFound[i] = pEntry->d_name;
+    closedir(pData);
+    mkdir("Local", 0777);
+    mkdir("Local/Oblivion", 0777);
+    if (FILE* f = fopen(kList, "w"))
+    {
+        for (const std::string& k : kFound)
+            if (!k.empty())
+                fprintf(f, "%s\n", k.c_str());
+        fclose(f);
+    }
 }
 #endif
 
@@ -102,8 +143,8 @@ static void UseBundledGame()
         symlink((kGame + "/Data").c_str(), "Data");
     }
     CopyIfMissing(kGame + "/Oblivion_default.ini", "Oblivion_default.ini");
-    mkdir("Local", 0755);
-    mkdir("Local/Oblivion", 0755);
+    mkdir("Local", 0777);
+    mkdir("Local/Oblivion", 0777);
     CopyIfMissing(kGame + "/Plugins.txt", "Local/Oblivion/Plugins.txt");
 }
 #endif
@@ -118,7 +159,7 @@ int main(int argc, char** argv)
     chdir(kDocs.c_str());
     UseBundledGame();
     // An empty folder until something is in it doesn't show in the Files app: Data there gives the game a place.
-    mkdir("Data", 0755);
+    mkdir("Data", 0777);
     struct stat kData;
     if (stat("Data/Oblivion.esm", &kData))
     {
@@ -129,6 +170,7 @@ int main(int argc, char** argv)
         return 1;
     }
     PrepareMobileIni(port::ios::BundleFolder());
+    PreparePlugins();
 #elif defined(__ANDROID__)
     // The app's folder on shared storage is the game folder, laid out as on iOS. SetupActivity.java has put the game's
     // files there, or found them, before it starts this.
@@ -141,6 +183,7 @@ int main(int argc, char** argv)
         return 1;
     }
     PrepareMobileIni(port::android::AppFolder());
+    PreparePlugins();
 #elif !defined(__SWITCH__)
     // Started from Finder or a file manager the working folder is home: use the executable's if it holds Data.
     struct stat kStat;

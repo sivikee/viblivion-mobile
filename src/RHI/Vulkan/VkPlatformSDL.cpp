@@ -78,6 +78,9 @@ static DisplayMode FromSDL(const SDL_DisplayMode& m)
     DisplayMode k = {(uint32_t)m.w, (uint32_t)m.h, (uint32_t)m.refresh_rate, SDL_BITSPERPIXEL(m.format)};
     if (k.bitsPerPixel == 24)
         k.bitsPerPixel = 32;   // SDL reports XRGB8888 as 24
+#ifdef __ANDROID__
+    k.bitsPerPixel = 32;   // SDL says RGB565 until its surface is first there; the swapchain picks its own format
+#endif
     return k;
 }
 
