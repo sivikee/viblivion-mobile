@@ -37,17 +37,18 @@ line `server 192.168.1.10` (its address) in `SaveSync.txt` in the game's folder.
 
 ## Android
 
-New, and still to be proven on real phones: please report how yours does.
+New: played on a Galaxy S26 so far, so please report how yours does.
 
 - **Needs** a 64-bit (arm64) device with Android 10 or newer and a recent graphics driver: Vulkan 1.2 with dynamic
   rendering, synchronization2, extended dynamic state 1 and 2 and push descriptors. Without them the app says so at start.
-  GPUs that can't read the game's DXT textures (most Mali) get them decoded, which takes 4 to 8 times the memory.
-- **Get the .apk:** there's no Android release yet. Every change is built on GitHub: open the newest green run of the
-  [android workflow](https://github.com/sivikee/viblivion-mobile/actions/workflows/android.yml) and download
-  `viblivion-android` (needs a GitHub account), or build it yourself (below). These test builds each have their own
-  signature, so Android won't install one over another: uninstall the old one first, and keep the app's data when asked.
-- **Install** the .apk; it holds no game files. Copy your Oblivion folder to the device, start the app and choose that folder: the app makes its own
-  copy. Or copy `Data` and `Oblivion_default.ini` over USB into `Android/data/io.github.viblivion/files`.
+  GPUs that can't read the game's DXT textures (most Mali, the S26's Xclipse) get them decoded, which takes 4 to 8 times
+  the memory.
+- **Install with ViblivionEverywhere:** [the launcher](https://github.com/sivikee/ViblivionEverywhere)'s **Install to
+  Android** installs the latest build over USB and copies your game into it. Running it again updates the app and keeps
+  your saves.
+- **Or by hand:** get the .apk from [Releases](https://github.com/sivikee/viblivion-mobile/releases) (the newest
+  "viblivion for Android"); it holds no game files. Copy your Oblivion folder to the device, install and start the app, and
+  choose that folder: the app makes its own copy, so you can delete yours afterwards.
 - **Mods:** hold the app's icon and choose **Add game files** to add a folder with a `Data` folder in it.
 - **Saves**, Oblivion.ini and Plugins.txt are in that same folder, under `My Games/Oblivion` and `Local/Oblivion`.
   Uninstalling asks whether to keep the app's data.
