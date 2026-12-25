@@ -148,6 +148,7 @@ Environment variables the port reads, apart from developer-only ones:
 
 ## Credits
 
+- [new-coke](https://github.com/new-coke), viblivion's founder and main developer.
 - [gnarlyman](https://github.com/gnarlyman) and [EchoEclipseWolf](https://github.com/EchoEclipseWolf), the project's
   other main developers.
 - Everyone else who has contributed a fix or reported a bug.
